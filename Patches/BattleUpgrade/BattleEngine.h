@@ -257,6 +257,13 @@
 #define ITEM_LOPUNNITE 528
 #define ITEM_SALAMENCITE 488
 #define ITEM_BEEDRILLITE 454
+// Megas de Leyendas Z-A (Launcher#148); ids de Gen 4 sin uso, sin probar en emulador
+#define ITEM_RAICHUNITE_X 446
+#define ITEM_RAICHUNITE_Y 451
+#define ITEM_DRAGONITITE 452
+#define ITEM_CLEFABLITE 476
+#define ITEM_STARAPTORITE 468
+#define ITEM_EXCADRILLITE 443
 // BATTLE ITEMS
 #define ITEM_WEAKNESS_POLICY 113
 #define ITEM_ASSAULT_VEST 114

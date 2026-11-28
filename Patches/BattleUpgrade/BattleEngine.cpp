@@ -841,6 +841,13 @@ MegaEvolution megaevolutions[]{
     {PKM_GALLADE, ITEM_GALLADITE, 1},
     {PKM_AUDINO, ITEM_AUDINITE, 1},
     {(SPECIES)719, ITEM_DIANCITE, 1}, // Diancie (719): forma 1 = datos 1114, sprite ranura 171
+    // Megas de Leyendas Z-A (Launcher#148): formas reciclando los datos 1119-1124 (Pikachu cosplay) y las ranuras de sprite 6-11
+    {PKM_RAICHU, ITEM_RAICHUNITE_X, 1},      // datos 1119, ranura 6
+    {PKM_RAICHU, ITEM_RAICHUNITE_Y, 2},      // datos 1120, ranura 7
+    {PKM_DRAGONITE, ITEM_DRAGONITITE, 1},    // datos 1121, ranura 8
+    {PKM_CLEFABLE, ITEM_CLEFABLITE, 1},      // datos 1122, ranura 9
+    {PKM_STARAPTOR, ITEM_STARAPTORITE, 1},   // datos 1123, ranura 10
+    {PKM_EXCADRILL, ITEM_EXCADRILLITE, 1},   // datos 1124, ranura 11
 };
 extern "C" u8 CanMegaEvolve(BattleMon* battleMon)
 {
