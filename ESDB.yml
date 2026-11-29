@@ -4012,6 +4012,15 @@ Symbols:
   - Name: setNameChangedPkm
     Segment: 0x0
     Address: 0x201c809
+  - Name: PokeParty_ChangeForme
+    Segment: 0x0
+    Address: 0x201c891
+  - Name: addPkmToDex
+    Segment: 0x0
+    Address: 0x200d569
+  - Name: PokeList_ItemOnPokemon
+    Segment: 0xA5
+    Address: 0x219b30d
   - Name: BagSave_GetFreeSpaceItemCount
     Segment: 0x0
     Address: 0x200850d

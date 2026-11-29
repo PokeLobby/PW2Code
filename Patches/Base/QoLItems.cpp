@@ -302,6 +302,12 @@ extern "C" b32 THUMB_BRANCH_PokeList_SubItem(PokeList* pokeList, u16 itemID) {
     if (itemID == (u16)ITEM_INFINITE_CANDY) {
         return 0;
     }
+#if FORM_CHANGE_ITEMS && !FORM_ITEM_CONSUMED
+    // Hack PokeLobby (#149): los objetos de cambio de forma regional no se gastan
+    if ((u16)(itemID - ITEM_FORM_FIRST) < 4) {
+        return 0;
+    }
+#endif
 
     return BagSave_SubItem(pokeList->pokeListParty->bagSaveData, itemID, 1u, pokeList->heapID);  
 }

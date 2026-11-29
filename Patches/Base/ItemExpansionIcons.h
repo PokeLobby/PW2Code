@@ -2,7 +2,7 @@
 #pragma once
 #define ITEM_FIRST_NEW 639
 #define ITEM_MAX_ID_ICONS 682
-// Objetos evolutivos 659-678; 679-682 reservados (cambio de forma regional: Alola, Galar, Hisui, Paldea)
+// Objetos evolutivos 659-678; 679-682 amuletos de cambio de forma regional (Alola, Galar, Hisui, Paldea)
 static const u16 newItemIcons[][2] = {
     {1231, 1232}, // 639
     {1233, 1234}, // 640
@@ -44,8 +44,8 @@ static const u16 newItemIcons[][2] = {
     {1305, 1306}, // 676
     {1307, 1308}, // 677
     {1309, 1310}, // 678
-    {1021, 1022}, // 679
-    {1021, 1022}, // 680
-    {1021, 1022}, // 681
-    {1021, 1022}, // 682
+    {1311, 1312}, // 679
+    {1313, 1314}, // 680
+    {1315, 1316}, // 681
+    {1317, 1318}, // 682
 };

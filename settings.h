@@ -33,6 +33,13 @@
 #define EXPAND_ITEM_IDS 1
 	#define ITEM_MAX_ID 682
 
+// Hack PokeLobby (PokeLobbyLauncher#149): objetos de cambio de forma regional, uno por region (Patches/Base/FormChangeItems.cpp/.S).
+// Se usan desde la mochila sobre un Pokemon: de la forma normal (o de otra region) a la de la region del objeto y, si ya esta en ella, de vuelta a la normal.
+// Necesita ADD_INFINITE_RARE_CANDY (comparte los ganchos de la lista de Pokemon) y EXPAND_ITEM_IDS.
+#define FORM_CHANGE_ITEMS 1
+	#define ITEM_FORM_FIRST 679   // Alola 679, Galar 680, Hisui 681, Paldea 682
+	#define FORM_ITEM_CONSUMED 1  // 1 = se gasta una unidad al usarlo; 0 = ilimitado (no se gasta)
+
 #define DYNAMIC_SPEED 1
 	#define DYNAMIC_SPEED_DEBUG 0	
 
