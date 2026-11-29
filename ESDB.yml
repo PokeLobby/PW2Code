@@ -3997,3 +3997,15 @@ Symbols:
   - Name: setBrightnessForEngine
     Segment: 0x0
     Address: 0x2027c21
+  - Name: CheckEvolveSpecies
+    Segment: 0x0
+    Address: 0x20207b5
+  - Name: getEvolutionInfoFile
+    Segment: 0x0
+    Address: 0x2020c69
+  - Name: setChangedPkmSpecies
+    Segment: 0x0
+    Address: 0x201c7e1
+  - Name: setNameChangedPkm
+    Segment: 0x0
+    Address: 0x201c809
