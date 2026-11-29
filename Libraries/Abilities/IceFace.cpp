@@ -7,55 +7,41 @@
 #include "server_events.h"
 
 // ICE FACE
-extern "C" void IceFaceRevertForm(ServerFlow * serverFlow, u32 pokemonSlot) {
-    BattleMon* currentMon = Handler_GetBattleMon(serverFlow, pokemonSlot);
-    // TODO: ADD EISCUE
-    if (BattleMon_GetSpecies(currentMon) == PKM_NULL &&
-        BattleMon_GetValue(currentMon, VALUE_FORM) == 1) {
-
-        if (ServerEvent_GetWeather(serverFlow) == WEATHER_HAIL) {
-            HandlerParam_ChangeForm* changeForm;
-            changeForm = (HandlerParam_ChangeForm*)BattleHandler_PushWork(serverFlow, EFFECT_CHANGE_FORM, pokemonSlot);
-            changeForm->header.flags |= HANDLER_ABILITY_POPUP_FLAG;
-            changeForm->pokeID = pokemonSlot;
-            changeForm->newForm = 0;
-            BattleHandler_StrSetup(&changeForm->exStr, 2u, BATTLE_DISGUISE_MSGID);
-            BattleHandler_PopWork(serverFlow, changeForm);
-        }
-    }
+// Hack PokeLobby (streamers-serie-2#28): con las habilidades aleatorias, Cara de Hielo le toca a
+// cualquier especie, y el manejador original solo valia para Eiscue (y estaba sin terminar). Ahora vale
+// para todos y sin cambio de forma: el primer golpe FISICO que recibe no le hace daño (los especiales no
+// gastan la cara), con cartel de la habilidad y mensaje. El estado (cara rota o no) vive en el work del
+// manejador: se repone al volver a salir al campo y tambien al empezar a granizar.
+static void IceFaceMessage(ServerFlow * serverFlow, u32 pokemonSlot) {
+    BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_ADD, pokemonSlot);
+    HandlerParam_Message* message = (HandlerParam_Message*)BattleHandler_PushWork(serverFlow, EFFECT_MESSAGE, pokemonSlot);
+    BattleHandler_StrSetup(&message->str, 2u, BATTLE_DISGUISE_MSGID);
+    BattleHandler_AddArg(&message->str, pokemonSlot);
+    BattleHandler_PopWork(serverFlow, message);
+    BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_REMOVE, pokemonSlot);
 }
 extern "C" void HandlerIceFacePreventDamage(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
-    BattleMon* currentMon = Handler_GetBattleMon(serverFlow, pokemonSlot);
-    // TODO: ADD EISCUE
-    if (BattleMon_GetSpecies(currentMon) == PKM_NULL &&
-        pokemonSlot == BattleEventVar_GetValue(VAR_DEFENDING_MON) &&
-        BattleEventVar_GetValue(VAR_MOVE_CATEGORY) == CATEGORY_PHYSICAL) {
-        if (BattleMon_GetValue(currentMon, VALUE_FORM) == 0) {
-            // General Flag set to 2 [ServerControl_ApplyDamageToRecover]
-            BattleEventVar_RewriteValue(VAR_GENERAL_USE_FLAG, 2);
+    if (pokemonSlot != BattleEventVar_GetValue(VAR_DEFENDING_MON))
+        return;
+    if (BattleEventVar_GetValue(VAR_MOVE_CATEGORY) != CATEGORY_PHYSICAL)
+        return;
+    if (*work)
+        return;   // la cara ya esta rota
 
-            HandlerParam_ChangeForm* changeForm;
-            changeForm = (HandlerParam_ChangeForm*)BattleHandler_PushWork(serverFlow, EFFECT_CHANGE_FORM, pokemonSlot);
-            changeForm->header.flags |= HANDLER_ABILITY_POPUP_FLAG;
-            changeForm->pokeID = pokemonSlot;
-            changeForm->newForm = 1;
-            BattleHandler_StrSetup(&changeForm->exStr, 2u, BATTLE_DISGUISE_MSGID);
-            BattleHandler_PopWork(serverFlow, changeForm);
-        }
-    }
+    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe no hace daño
+    BattleEventVar_RewriteValue(VAR_GENERAL_USE_FLAG, 2);
+    *work = 1;
+    IceFaceMessage(serverFlow, pokemonSlot);
 }
 extern "C" void HandlerIceFaceHailCheck(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
-    IceFaceRevertForm(serverFlow, pokemonSlot);
-}
-extern "C" void HandlerIceFaceSwitchIn(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
-    if (pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID)) {
-        IceFaceRevertForm(serverFlow, pokemonSlot);
+    if (*work && ServerEvent_GetWeather(serverFlow) == WEATHER_HAIL) {
+        *work = 0;
+        IceFaceMessage(serverFlow, pokemonSlot);
     }
 }
 BattleEventHandlerTableEntry IceFaceHandlers[]{
     {EVENT_CHECK_DAMAGE_TO_RECOVER, HandlerIceFacePreventDamage},
     {EVENT_AFTER_WEATHER_CHANGE, HandlerIceFaceHailCheck},
-    {EVENT_SWITCH_IN, HandlerIceFaceSwitchIn},
 };
 extern "C" BattleEventHandlerTableEntry * EventAddIceFace(u32 * handlerAmount) {
     *handlerAmount = ARRAY_COUNT(IceFaceHandlers);
