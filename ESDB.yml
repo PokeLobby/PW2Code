@@ -3448,6 +3448,9 @@ Symbols:
   - Name: GetItemParam
     Segment: 0x0
     Address: 0x202681d
+  - Name: GetItemGraphicsDatID
+    Segment: 0x0
+    Address: 0x202669d
   - Name: PML_ItemGetType
     Segment: 0x0
     Address: 0x20088f1

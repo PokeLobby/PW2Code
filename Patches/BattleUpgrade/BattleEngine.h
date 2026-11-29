@@ -284,6 +284,26 @@
 #define ITEM_MEGA_DRAGALGE 533   // Dragalgite
 #define ITEM_MEGA_HAWLUCHA 534   // Hawluchanite
 #define ITEM_MEGA_DRAMPA 536   // Drampanite
+#define ITEM_MEGA_FALINKS 639   // Falinksite
+#define ITEM_MEGA_CHIMECHO 640   // Chimechite
+#define ITEM_MEGA_GOLURK 641   // Golurkite
+#define ITEM_MEGA_CRABOMINABLE 642   // Crabominite
+#define ITEM_MEGA_GOLISOPOD 643   // Golisopite
+#define ITEM_MEGA_SCOVILLAIN 644   // Scovillainite
+#define ITEM_MEGA_GLIMMORA 645   // Glimmoranite
+#define ITEM_MEGA_BAXCALIBUR 646   // Baxcalibrite
+#define ITEM_MEGA_GRENINJA 647   // Greninjite
+#define ITEM_MEGA_FLOETTE 648   // Floettite
+#define ITEM_MEGA_MEOWSTIC_M 649   // Meowsticite
+#define ITEM_MEGA_ABSOL_Z 650   // Absolite Z
+#define ITEM_MEGA_GARCHOMP_Z 651   // Garchompite Z
+#define ITEM_MEGA_LUCARIO_Z 652   // Lucarionite Z
+#define ITEM_MEGA_ZYGARDE 653   // Zygardite
+#define ITEM_MEGA_HEATRAN 654   // Heatranite
+#define ITEM_MEGA_DARKRAI 655   // Darkranite
+#define ITEM_MEGA_ZERAORA 656   // Zeraorite
+#define ITEM_MEGA_MAGEARNA 657   // Magearnite
+#define ITEM_MEGA_TATSUGIRI 658   // Tatsugirinite
 // MEGAS-T2-END
 // BATTLE ITEMS
 #define ITEM_WEAKNESS_POLICY 113

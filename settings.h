@@ -29,6 +29,10 @@
 	// 0 = Pikachu, Exeggcute, Cubone, Koffing... NO evolucionan a su forma regional (depende de la region en los juegos). 1 = siempre la regional (sustituye la evolucion base)
 	#define FORM_EVOLUTIONS_BASE_TO_REGIONAL 0
 
+// Hack PokeLobby (PokeLobbyLauncher#148): ids de objeto por encima de 638 (megapiedras de Leyendas Z-A, etapa B). Patches/Base/ItemExpansion.cpp/.S
+#define EXPAND_ITEM_IDS 1
+	#define ITEM_MAX_ID 658
+
 #define DYNAMIC_SPEED 1
 	#define DYNAMIC_SPEED_DEBUG 0	
 
