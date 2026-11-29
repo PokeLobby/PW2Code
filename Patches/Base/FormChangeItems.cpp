@@ -63,6 +63,14 @@ static int FormChangeItems_NextForm(u32 species, u32 form, u32 region)
 	return next < 0 ? 0 : next;
 }
 
+// Llamado desde FormChangeItems.S al pintar el rotulo APTO / NO APTO de la lista (modo de piedra evolutiva): 1 = el amuleto le cambiaria la forma.
+extern "C" u32 FormChangeItems_CanUse(PartyPkm* pkm, u32 item)
+{
+	if (PokeParty_GetParam(pkm, PF_IsEgg, 0))
+		return 0;
+	return FormChangeItems_NextForm(PokeParty_GetParam(pkm, PF_Species, 0), PokeParty_GetParam(pkm, PF_Forme, 0), item - ITEM_FORM_FIRST) >= 0 ? 1 : 0;
+}
+
 // Llamado desde FormChangeItems.S con la lista y el objeto elegido (ITEM_FORM_FIRST..+3). 0 = aplicado, 1 = sin efecto.
 extern "C" u32 FormChangeItems_Use(PokeList* list, u32 item)
 {

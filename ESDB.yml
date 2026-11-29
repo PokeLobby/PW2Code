@@ -4021,6 +4021,9 @@ Symbols:
   - Name: PokeList_ItemOnPokemon
     Segment: 0xA5
     Address: 0x219b30d
+  - Name: PokeList_DrawPartyStatus
+    Segment: 0xA5
+    Address: 0x219eb41
   - Name: BagSave_GetFreeSpaceItemCount
     Segment: 0x0
     Address: 0x200850d
