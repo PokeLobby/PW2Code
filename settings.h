@@ -24,6 +24,11 @@
 	#define TRAINER_EVS 1
 	#define TRAINER_EVS_FILE "pokelobby_evs.bin"
 
+// Hack PokeLobby (PokeLobbyLauncher#149): evoluciones de las formas regionales por especie + forma (Patches/Base/FormEvolutions.cpp)
+#define FORM_EVOLUTIONS 1
+	// 0 = Pikachu, Exeggcute, Cubone, Koffing... NO evolucionan a su forma regional (depende de la region en los juegos). 1 = siempre la regional (sustituye la evolucion base)
+	#define FORM_EVOLUTIONS_BASE_TO_REGIONAL 0
+
 #define DYNAMIC_SPEED 1
 	#define DYNAMIC_SPEED_DEBUG 0	
 
