@@ -31,6 +31,8 @@
 
 // Hack PokeLobby (PokeLobbyLauncher#148): ids de objeto por encima de 638 (megapiedras de Leyendas Z-A, etapa B). Patches/Base/ItemExpansion.cpp/.S
 #define EXPAND_ITEM_IDS 1
+	// Al cambiar ITEM_MAX_ID, PW2Builder NO recompila Patches/Base/ItemExpansion.S: haz `touch Patches/Base/*.S Patches/Base/*.cpp` (o borra Builder/build/ItemExpansion*.o) y comprueba
+	// el Base.dll con tools/montaje/verifica-base.py. Un .S viejo dejaba la reserva de la mochila (ovl 142) en el tamano de otro maximo y los ids nuevos escribian fuera (mochila en negro, t2h/t2i).
 	#define ITEM_MAX_ID 682
 
 // Hack PokeLobby (PokeLobbyLauncher#149): objetos de cambio de forma regional, uno por region (Patches/Base/FormChangeItems.cpp/.S).
