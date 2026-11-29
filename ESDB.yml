@@ -4012,3 +4012,33 @@ Symbols:
   - Name: setNameChangedPkm
     Segment: 0x0
     Address: 0x201c809
+  - Name: BagSave_GetFreeSpaceItemCount
+    Segment: 0x0
+    Address: 0x200850d
+  - Name: BagSave_ClearItemEntry
+    Segment: 0x0
+    Address: 0x2008915
+  - Name: dword_2009A34
+    Segment: 0x0
+    Address: 0x2009a35
+  - Name: dword_2014354
+    Segment: 0x0
+    Address: 0x2014355
+  - Name: dword_20143B8
+    Segment: 0x0
+    Address: 0x20143b9
+  - Name: dword_201E3C8
+    Segment: 0x0
+    Address: 0x201e3c9
+  - Name: dword_201E97C
+    Segment: 0x0
+    Address: 0x201e97d
+  - Name: PML_ItemArcHandleReadFile
+    Segment: 0x0
+    Address: 0x2026759
+  - Name: setItemNameToStrbuf
+    Segment: 0x0
+    Address: 0x20267bd
+  - Name: dword_2026818
+    Segment: 0x0
+    Address: 0x2026819
