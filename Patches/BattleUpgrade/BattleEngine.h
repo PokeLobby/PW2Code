@@ -264,6 +264,27 @@
 #define ITEM_CLEFABLITE 476
 #define ITEM_STARAPTORITE 468
 #define ITEM_EXCADRILLITE 443
+// MEGAS-T2-BEGIN (generado por genera-motor.py)
+#define ITEM_MEGA_VICTREEBEL 441   // Victreebelite
+#define ITEM_MEGA_STARMIE 448   // Starminite
+#define ITEM_MEGA_MEGANIUM 457   // Meganiumite
+#define ITEM_MEGA_FERALIGATR 461   // Feraligite
+#define ITEM_MEGA_SKARMORY 473   // Skarmorite
+#define ITEM_MEGA_FROSLASS 475   // Froslassite
+#define ITEM_MEGA_EMBOAR 478   // Emboarite
+#define ITEM_MEGA_SCOLIPEDE 479   // Scolipite
+#define ITEM_MEGA_SCRAFTY 480   // Scraftinite
+#define ITEM_MEGA_EELEKTROSS 483   // Eelektrossite
+#define ITEM_MEGA_CHANDELURE 484   // Chandelurite
+#define ITEM_MEGA_CHESNAUGHT 510   // Chesnaughtite
+#define ITEM_MEGA_DELPHOX 511   // Delphoxite
+#define ITEM_MEGA_PYROAR 512   // Pyroarite
+#define ITEM_MEGA_MALAMAR 523   // Malamarite
+#define ITEM_MEGA_BARBARACLE 530   // Barbaracite
+#define ITEM_MEGA_DRAGALGE 533   // Dragalgite
+#define ITEM_MEGA_HAWLUCHA 534   // Hawluchanite
+#define ITEM_MEGA_DRAMPA 536   // Drampanite
+// MEGAS-T2-END
 // BATTLE ITEMS
 #define ITEM_WEAKNESS_POLICY 113
 #define ITEM_ASSAULT_VEST 114

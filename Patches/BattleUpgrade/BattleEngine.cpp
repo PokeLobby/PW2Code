@@ -792,6 +792,7 @@ struct MegaEvolution
     SPECIES species;
     ITEM item;
     u8 form;
+    u8 onlyFormPlus1; // 0 = desde cualquier forma; si no, forma de partida + 1 (Meowstic M/H, Floette Eterna, Zygarde Completo; Launcher#148)
 };
 MegaEvolution megaevolutions[]{
     {PKM_VENUSAUR, ITEM_VENUSAURITE, 1},
@@ -848,6 +849,27 @@ MegaEvolution megaevolutions[]{
     {PKM_CLEFABLE, ITEM_CLEFABLITE, 1},      // datos 1122, ranura 9
     {PKM_STARAPTOR, ITEM_STARAPTORITE, 1},   // datos 1123, ranura 10
     {PKM_EXCADRILL, ITEM_EXCADRILLITE, 1},   // datos 1124, ranura 11
+    // MEGAS-T2-BEGIN (generado por tools/montaje/megas-za/genera-motor.py; no editar a mano)
+    {(SPECIES)71, ITEM_MEGA_VICTREEBEL, 1, 0}, // Victreebel (forma 1)
+    {(SPECIES)121, ITEM_MEGA_STARMIE, 1, 0}, // Starmie (forma 1)
+    {(SPECIES)154, ITEM_MEGA_MEGANIUM, 1, 0}, // Meganium (forma 1)
+    {(SPECIES)160, ITEM_MEGA_FERALIGATR, 1, 0}, // Feraligatr (forma 1)
+    {(SPECIES)227, ITEM_MEGA_SKARMORY, 1, 0}, // Skarmory (forma 1)
+    {(SPECIES)478, ITEM_MEGA_FROSLASS, 1, 0}, // Froslass (forma 1)
+    {(SPECIES)500, ITEM_MEGA_EMBOAR, 1, 0}, // Emboar (forma 1)
+    {(SPECIES)545, ITEM_MEGA_SCOLIPEDE, 1, 0}, // Scolipede (forma 1)
+    {(SPECIES)560, ITEM_MEGA_SCRAFTY, 1, 0}, // Scrafty (forma 1)
+    {(SPECIES)604, ITEM_MEGA_EELEKTROSS, 1, 0}, // Eelektross (forma 1)
+    {(SPECIES)609, ITEM_MEGA_CHANDELURE, 1, 0}, // Chandelure (forma 1)
+    {(SPECIES)652, ITEM_MEGA_CHESNAUGHT, 1, 0}, // Chesnaught (forma 1)
+    {(SPECIES)655, ITEM_MEGA_DELPHOX, 1, 0}, // Delphox (forma 1)
+    {(SPECIES)668, ITEM_MEGA_PYROAR, 1, 0}, // Pyroar (forma 1)
+    {(SPECIES)687, ITEM_MEGA_MALAMAR, 1, 0}, // Malamar (forma 1)
+    {(SPECIES)689, ITEM_MEGA_BARBARACLE, 1, 0}, // Barbaracle (forma 1)
+    {(SPECIES)691, ITEM_MEGA_DRAGALGE, 1, 0}, // Dragalge (forma 1)
+    {(SPECIES)701, ITEM_MEGA_HAWLUCHA, 1, 0}, // Hawlucha (forma 1)
+    {(SPECIES)780, ITEM_MEGA_DRAMPA, 1, 0}, // Drampa (forma 1)
+    // MEGAS-T2-END
 };
 extern "C" u8 CanMegaEvolve(BattleMon* battleMon)
 {
@@ -855,7 +877,8 @@ extern "C" u8 CanMegaEvolve(BattleMon* battleMon)
     {
         MegaEvolution* mega = &(megaevolutions[idx]);
         if (mega->species == battleMon->species &&
-            mega->item == battleMon->heldItem)
+            mega->item == battleMon->heldItem &&
+            (mega->onlyFormPlus1 == 0 || mega->onlyFormPlus1 == battleMon->form + 1))
             return mega->form;
     }
     return 0;
