@@ -899,7 +899,10 @@ extern "C" u8 CanMegaEvolve(BattleMon* battleMon)
         MegaEvolution* mega = &(megaevolutions[idx]);
         if (mega->species == battleMon->species &&
             mega->item == battleMon->heldItem &&
-            (mega->onlyFormPlus1 == 0 || mega->onlyFormPlus1 == battleMon->form + 1))
+            // Hack PokeLobby (Launcher#148): sin forma de partida obligatoria solo megaevoluciona la forma 0
+            // (o la propia Mega, para conservarla al cambiar); una forma regional (Raichu de Alola, Slowbro de Galar) no.
+            ((mega->onlyFormPlus1 == 0 && (battleMon->form == 0 || battleMon->form == mega->form)) ||
+             (mega->onlyFormPlus1 != 0 && mega->onlyFormPlus1 == battleMon->form + 1)))
             return mega->form;
     }
     return 0;
