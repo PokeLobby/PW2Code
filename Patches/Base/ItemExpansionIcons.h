@@ -1,7 +1,8 @@
-// Generado por tools/montaje/megas-za/genera-iconos-h.py (PokeLobbyLauncher#148); no editar a mano.
+// Generado por tools/montaje/megas-za/genera-iconos-h.py y objetos-evo/objetos-evo.py (PokeLobbyLauncher#148, #149); no editar a mano.
 #pragma once
 #define ITEM_FIRST_NEW 639
-#define ITEM_MAX_ID_ICONS 658
+#define ITEM_MAX_ID_ICONS 682
+// Objetos evolutivos 659-678; 679-682 reservados (cambio de forma regional: Alola, Galar, Hisui, Paldea)
 static const u16 newItemIcons[][2] = {
     {1231, 1232}, // 639
     {1233, 1234}, // 640
@@ -23,4 +24,28 @@ static const u16 newItemIcons[][2] = {
     {1265, 1266}, // 656
     {1267, 1268}, // 657
     {1269, 1270}, // 658
+    {1271, 1272}, // 659
+    {1273, 1274}, // 660
+    {1275, 1276}, // 661
+    {1277, 1278}, // 662
+    {1279, 1280}, // 663
+    {1281, 1282}, // 664
+    {1283, 1284}, // 665
+    {1285, 1286}, // 666
+    {1287, 1288}, // 667
+    {1289, 1290}, // 668
+    {1291, 1292}, // 669
+    {1293, 1294}, // 670
+    {1295, 1296}, // 671
+    {1297, 1298}, // 672
+    {1299, 1300}, // 673
+    {1301, 1302}, // 674
+    {1303, 1304}, // 675
+    {1305, 1306}, // 676
+    {1307, 1308}, // 677
+    {1309, 1310}, // 678
+    {1021, 1022}, // 679
+    {1021, 1022}, // 680
+    {1021, 1022}, // 681
+    {1021, 1022}, // 682
 };

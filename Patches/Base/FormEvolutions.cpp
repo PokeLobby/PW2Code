@@ -25,6 +25,11 @@
 // 19 nivel de dia con objeto. Condiciones oficiales que no existen en Gen 5 se sustituyen como ya hace el hack con las
 // evoluciones de Gen 6-9 (auditoria de Launcher#47): nivel 36 (objeto inexistente, golpes criticos, dano recibido...).
 
+// Objetos nuevos (PokeLobbyLauncher#149/#47), ids de ItemExpansionIcons.h / tools/montaje/objetos-evo/objetos_evo_lib.py
+#define ITEM_ICE_STONE 659
+#define ITEM_GALARICA_CUFF 660
+#define ITEM_GALARICA_WREATH 661
+
 enum
 {
 	EVO_FRIENDSHIP = 1,
@@ -59,8 +64,8 @@ struct FormEvolutionRow
 static const FormEvolutionRow formEvolutions[] = {
 	// ---- Alola
 	FE(19, 1, EVO_LEVEL, 20, 20, 1),            // Rattata  -> Raticate        (oficial: nivel 20 de noche)
-	FE(27, 1, EVO_LEVEL, 36, 28, 1),            // Sandshrew -> Sandslash      (oficial: Piedra Hielo, no existe)
-	FE(37, 1, EVO_LEVEL, 36, 38, 1),            // Vulpix   -> Ninetales       (oficial: Piedra Hielo, no existe)
+	FE(27, 1, EVO_ITEM, ITEM_ICE_STONE, 28, 1), // Sandshrew -> Sandslash      (Piedra Hielo, id 659)
+	FE(37, 1, EVO_ITEM, ITEM_ICE_STONE, 38, 1), // Vulpix   -> Ninetales       (Piedra Hielo)
 	FE(50, 1, EVO_LEVEL, 26, 51, 1),            // Diglett  -> Dugtrio
 	FE(52, 1, EVO_FRIENDSHIP, 0, 53, 1),        // Meowth   -> Persian         (oficial: amistad)
 	FE(74, 1, EVO_LEVEL, 25, 75, 1),            // Geodude  -> Graveler
@@ -69,14 +74,14 @@ static const FormEvolutionRow formEvolutions[] = {
 	// ---- Galar
 	FE(52, 2, EVO_LEVEL, 28, 863, 0),           // Meowth   -> Perrserker
 	FE(77, 1, EVO_LEVEL, 40, 78, 1),            // Ponyta   -> Rapidash
-	FE(79, 1, EVO_LEVEL, 36, 80, 2),            // Slowpoke -> Slowbro         (oficial: Brazal Galarica, no existe; la forma 1 de Slowbro es la Mega)
-	FE(79, 1, EVO_TRADE_ITEM, 221, 199, 1),     // Slowpoke -> Slowking        (oficial: Corona Galarica, no existe; como el Slowking normal: Roca del Rey)
+	FE(79, 1, EVO_ITEM, ITEM_GALARICA_CUFF, 80, 2),   // Slowpoke -> Slowbro (Brazal Galanuez, id 660; la forma 1 de Slowbro es la Mega)
+	FE(79, 1, EVO_ITEM, ITEM_GALARICA_WREATH, 199, 1), // Slowpoke -> Slowking (Corona Galanuez, id 661)
 	FE(83, 1, EVO_LEVEL, 36, 865, 0),           // Farfetch'd -> Sirfetch'd    (oficial: 3 golpes criticos en un combate)
 	FE(122, 1, EVO_LEVEL, 42, 866, 0),          // Mr. Mime -> Mr. Rime
 	FE(222, 1, EVO_LEVEL, 38, 864, 0),          // Corsola  -> Cursola
 	FE(263, 1, EVO_LEVEL, 20, 264, 1),          // Zigzagoon -> Linoone
 	FE(264, 1, EVO_LEVEL, 35, 862, 0),          // Linoone  -> Obstagoon       (oficial: nivel 35 de noche)
-	FE(554, 1, EVO_LEVEL, 36, 555, 2),          // Darumaka -> Darmanitan      (oficial: Piedra Hielo, no existe; la forma 1 de Darmanitan es el Modo Daruma)
+	FE(554, 1, EVO_ITEM, ITEM_ICE_STONE, 555, 2), // Darumaka -> Darmanitan    (Piedra Hielo; la forma 1 de Darmanitan es el Modo Daruma)
 	FE(562, 1, EVO_LEVEL, 36, 867, 0),          // Yamask   -> Runerigus       (oficial: 49 de dano recibido y pasar bajo el arco)
 	// ---- Hisui
 	FE(58, 1, EVO_ITEM, 82, 59, 1),             // Growlithe -> Arcanine       (Piedra Fuego)

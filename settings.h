@@ -31,7 +31,7 @@
 
 // Hack PokeLobby (PokeLobbyLauncher#148): ids de objeto por encima de 638 (megapiedras de Leyendas Z-A, etapa B). Patches/Base/ItemExpansion.cpp/.S
 #define EXPAND_ITEM_IDS 1
-	#define ITEM_MAX_ID 658
+	#define ITEM_MAX_ID 682
 
 #define DYNAMIC_SPEED 1
 	#define DYNAMIC_SPEED_DEBUG 0	
