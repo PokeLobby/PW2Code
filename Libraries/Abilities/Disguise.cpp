@@ -2,25 +2,26 @@
 #if EXPAND_ABILITIES
 
 #include "Patches/BattleUpgrade/BattleEngine.h"
+#include "Patches/BattleUpgrade/include/BattleField.h"
 
 #include "server_flow.h"
 
-// DISGUISE
-// Hack PokeLobby (streamers-serie-2#26): con las habilidades aleatorias, Disfraz le toca a cualquier
-// especie, y el manejador original solo valia para Mimikyu (y estaba sin terminar: no hacia nada para
-// nadie). Ahora vale para todos y sin cambio de forma: el primer ataque de daño que recibe en el
-// combate no le hace daño (el disfraz lo absorbe), sale el cartel de la habilidad y el mensaje, y a
-// partir de ahi es un Pokemon normal. El estado (roto o no) vive en el work del manejador: se rehace
-// al volver a salir al campo, asi que si se retira y vuelve, tiene disfraz otra vez.
+// DISGUISE (Disfraz) como en novena generacion, para cualquier especie y sin cambio de forma
+// (streamers-serie-2#26, ajuste #30): el primer golpe de dano que recibe en el combate no le hace dano, el
+// disfraz se rompe y el portador pierde 1/8 de sus PS maximos (DivideMaxHPZeroCheck: hacia abajo, min. 1).
+// UNA VEZ POR COMBATE: retirarse y volver no lo repone. El estado "roto" es un bit por slot que no se reinicia
+// al salir del campo: se reutiliza supersweetSyrupFlag de BattleFieldExt (solo lo usa Dulce Jarabe; se reinicia al
+// empezar el combate), asi BattleUpgrade no se recompila. Rompemoldes: lo ignora el motor (ABIL_DISGUISE esta en
+// moldBreakerAffectedAbilitiesExt). Golpes multiples: solo el primero se absorbe.
 extern "C" void HandlerDisguisePreventDamage(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (pokemonSlot != BattleEventVar_GetValue(VAR_DEFENDING_MON))
         return;
-    if (*work)
+    if (BattleField_CheckSupersweetSyrupFlag(pokemonSlot))
         return;   // ya se rompio en este combate
 
-    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe no hace daño
+    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe no hace dano
     BattleEventVar_RewriteValue(VAR_GENERAL_USE_FLAG, 2);
-    *work = 1;
+    BattleField_SetSupersweetSyrupFlag(pokemonSlot);
 
     BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_ADD, pokemonSlot);
     HandlerParam_Message* message = (HandlerParam_Message*)BattleHandler_PushWork(serverFlow, EFFECT_MESSAGE, pokemonSlot);
@@ -29,14 +30,12 @@ extern "C" void HandlerDisguisePreventDamage(BattleEventItem * item, ServerFlow 
     BattleHandler_PopWork(serverFlow, message);
     BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_REMOVE, pokemonSlot);
 
-#if GEN7_DISGUISE
     BattleMon* currentMon = Handler_GetBattleMon(serverFlow, pokemonSlot);
     HandlerParam_Damage* damage;
     damage = (HandlerParam_Damage*)BattleHandler_PushWork(serverFlow, EFFECT_DAMAGE, pokemonSlot);
     damage->pokeID = pokemonSlot;
     damage->damage = DivideMaxHPZeroCheck(currentMon, 8u);
     BattleHandler_PopWork(serverFlow, damage);
-#endif
 }
 BattleEventHandlerTableEntry DisguiseHandlers[]{
     {EVENT_CHECK_DAMAGE_TO_RECOVER, HandlerDisguisePreventDamage},
