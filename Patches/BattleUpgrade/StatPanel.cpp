@@ -20,6 +20,7 @@
 #include "poke_party.h"
 #include "personal.h"
 #include "types.h"
+#include "main_module.h"
 
 // Resultado de la eleccion del menu principal (0 = todavia nada); es la funcion original de la llamada
 // que se sustituye
@@ -186,11 +187,35 @@ static void AddStatChip(char label, u32 value)
     ChipSet(&chips[chipCount++], text, COL_WHITE, COL_WHITE, 1);
 }
 
-static void CollectChips(BattleMon* mon)
+// Pokemon rival del cliente (hack PokeLobby): en individuales es el unico Pokemon enemigo en el campo.
+// PokeCon.activeBattleMon se indexa por id de Pokemon (jugador 0-5, rival 12-17...); un id esta en el
+// campo si MainModule_PokeIDToPokePos devuelve una posicion < 6. En dobles (mas de un rival en el campo)
+// no se enseña ninguno: no se sabe cual esta apuntando el jugador.
+static BattleMon* FindRival(BtlvCore* core)
 {
-    chipCount = 0;
+    BattleMon* own = core->activeMon;
+    if (!own || !core->pokeCon || !core->mainModule)
+        return nullptr;
+    u32 ownId = BattleMon_GetID(own);
+    BattleMon* found = nullptr;
+    u32 count = 0;
+    for (u32 id = 0; id < 24; ++id)
+    {
+        if (MainModule_IsAllyMonID(ownId, id))
+            continue;
+        BattleMon* m = core->pokeCon->activeBattleMon[id];
+        if (!m)
+            continue;
+        if (MainModule_PokeIDToPokePos(core->mainModule, core->pokeCon, id) >= 6)
+            continue;
+        found = m;
+        ++count;
+    }
+    return count == 1 ? found : nullptr;
+}
 
-    // (a) niveles
+static void CollectStageChips(BattleMon* mon)
+{
     const StatStageParam* st = &mon->statStageParam;
     AddStageChip("AT", st->AttackStage);
     AddStageChip("DF", st->DefenseStage);
@@ -199,6 +224,14 @@ static void CollectChips(BattleMon* mon)
     AddStageChip("VE", st->SpeedStage);
     AddStageChip("PR", st->AccuracyStage);
     AddStageChip("EV", st->EvasionStage);
+}
+
+static void CollectChips(BattleMon* mon, BattleMon* rival)
+{
+    chipCount = 0;
+
+    // (a) niveles
+    CollectStageChips(mon);
 
     // (b) tipo actual si no coincide con el de la especie (monotipo = tipo2 igual al tipo1)
     u32 t1 = mon->type[0];
@@ -228,6 +261,15 @@ static void CollectChips(BattleMon* mon)
         if (mon->specialAttack != ss) AddStatChip('S', mon->specialAttack);
         if (mon->specialDefense != se) AddStatChip('E', mon->specialDefense);
         if (mon->speed != sv) AddStatChip('V', mon->speed);
+    }
+
+    // (d) niveles del rival, en una fila nueva
+    if (rival)
+    {
+        u32 start = ((chipCount + PANEL_COLS - 1) / PANEL_COLS) * PANEL_COLS;
+        for (; chipCount < start && chipCount < PANEL_MAX_CHIPS; ++chipCount)
+            ChipSet(&chips[chipCount], "    ", COL_WHITE, COL_WHITE, 4);
+        CollectStageChips(rival);
     }
 }
 
@@ -419,14 +461,15 @@ static bool ChipsEqual(const Chip* a, const Chip* b)
     return true;
 }
 
-static void PanelUpdate(BattleMon* mon)
+static void PanelUpdate(BtlvCore* core)
 {
+    BattleMon* mon = core->activeMon;
     if (!mon)
     {
         PanelHide();
         return;
     }
-    CollectChips(mon);
+    CollectChips(mon, FindRival(core));
     if (chipCount == 0)
     {
         PanelHide();
@@ -491,6 +534,6 @@ extern "C" u32 THUMB_BRANCH_LINK_BattleClient_ActionSelect_Root_0x10E(BtlvCore* 
     if (panelWarm < PANEL_READY_FRAMES)
         ++panelWarm;
     else
-        PanelUpdate(btlCore->activeMon);
+        PanelUpdate(btlCore);
     return result;
 }
