@@ -4057,3 +4057,9 @@ Symbols:
   - Name: dword_2026818
     Segment: 0x0
     Address: 0x2026819
+  - Name: memcpy
+    Segment: 0x0
+    Address: 0x2083990
+  - Name: __aeabi_uidivmod
+    Segment: 0x0
+    Address: 0x208d894
