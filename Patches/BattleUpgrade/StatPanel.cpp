@@ -243,9 +243,9 @@ static u32 panelTileShift = 5;
 static u32 panelDrawnCount = 0xffffffff;
 static Chip panelDrawn[PANEL_MAX_CHIPS];
 
-static inline u16 ObjbOamRead(u32 idx, u32 k) { return *(volatile u16*)(OBJB_OAM + idx * 8 + k * 2); }
+static inline u16 PanelOamRead(u32 idx, u32 k) { return *(volatile u16*)(OBJB_OAM + idx * 8 + k * 2); }
 
-static void ObjbOamWrite(u32 idx, u16 a0, u16 a1, u16 a2)
+static void PanelOamWrite(u32 idx, u16 a0, u16 a1, u16 a2)
 {
     volatile u16* hw = (volatile u16*)(OBJB_OAM + idx * 8);
     hw[0] = a0; hw[1] = a1; hw[2] = a2;
@@ -279,9 +279,9 @@ static bool PanelPick()
     u32 oamCount = 0;
     for (int e = 127; e >= 0; --e)
     {
-        u16 a0 = ObjbOamRead(e, 0);
-        u16 a1 = ObjbOamRead(e, 1);
-        u16 a2 = ObjbOamRead(e, 2);
+        u16 a0 = PanelOamRead(e, 0);
+        u16 a1 = PanelOamRead(e, 1);
+        u16 a2 = PanelOamRead(e, 2);
         // Libre = desactivada (bit 9) o aparcada fuera de la pantalla (y >= 192): no se dibuja
         if ((a0 & 0x300) == 0x200 || ((a0 & 0x300) == 0 && (a0 & 0xff) >= 192))
         {
@@ -384,7 +384,7 @@ static void PanelHide()
         return;
     panelShown = 0;
     for (u32 i = 0; i < panelCap; ++i)
-        ObjbOamWrite(panelOam[i], 0x0200, 0, 0);
+        PanelOamWrite(panelOam[i], 0x0200, 0, 0);
     // Deja las teselas a cero: vuelven a estar libres para el icono de Mega y para el propio juego
     for (u32 b = 0; b < panelBlocks; ++b)
     {
@@ -448,14 +448,14 @@ static void PanelUpdate(BattleMon* mon)
         u32 x = PANEL_X + col * PANEL_COL_STEP;
         u32 y = PANEL_Y + row * PANEL_ROW_STEP;
         // 32x8 (forma horizontal 1, tamano 1), 16 colores, prioridad 0
-        ObjbOamWrite(panelOam[i],
+        PanelOamWrite(panelOam[i],
                      (u16)((y & 0xff) | (1 << 14)),
                      (u16)((x & 0x1ff) | (1 << 14)),
                      (u16)(((addr >> panelTileShift) & 0x3ff) | (panelPalSlot << 12)));
     }
     // Fichas que ya no hacen falta
     for (u32 i = n; i < panelCap; ++i)
-        ObjbOamWrite(panelOam[i], 0x0200, 0, 0);
+        PanelOamWrite(panelOam[i], 0x0200, 0, 0);
     panelDrawnCount = n;
 }
 
