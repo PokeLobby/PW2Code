@@ -106,6 +106,9 @@ Symbols:
   - Name: EventWork_GetWkPtr
     Segment: 0x0
     Address: 0x20192c1
+  - Name: getHiddenPowerType
+    Segment: 0x0
+    Address: 0x201d7ed
   - Name: PokeParty_GetParam
     Segment: 0x0
     Address: 0x201cd25
