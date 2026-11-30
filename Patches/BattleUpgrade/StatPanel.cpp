@@ -1,13 +1,14 @@
-// Hack PokeLobby (streamers-serie-2#31): panel de estado en la pantalla tactil del menu principal de
-// combate (LUCHAR / BOLSA / POKEMON / HUIR).
+// Hack PokeLobby (streamers-serie-2#31): niveles de estadisticas en la pantalla tactil del menu principal
+// de combate (LUCHAR / BOLSA / POKEMON / HUIR).
 //
-// Se dibuja con OBJ propios en el motor B (pantalla tactil), en la franja superior, igual que el icono
-// de Mega de BattleEngine.cpp: entradas de OAM libres, teselas de VRAM de OBJ a cero y una paleta de
-// OBJ sin usar, elegidas leyendo el estado real al empezar a dibujar. Cada "ficha" es un OBJ de 32x8
-// (4 teselas, 4 caracteres de 8x8 con una fuente de 5x7 propia):
-//   - niveles distintos de cero: AT+1 DF-2 AE+1 DE-1 VE+2 PR-1 EV+1 (verde si sube, azul si baja);
-//   - tipo actual si no coincide con el de la especie: FAN (amarillo; dos fichas si es doble tipo);
-//   - estadisticas de combate que difieren de la ficha del Pokemon: A185 D 65 S 65 E185 V 80 (blanco).
+// OBJ propios en el motor B (pantalla tactil), como el icono de Mega de BattleEngine.cpp: entradas de OAM
+// libres, teselas de VRAM de OBJ a cero y una paleta de OBJ sin usar, elegidas leyendo el estado real.
+// Dos bloques en la zona roja, entre las flechas de las esquinas:
+//   - TUYO (izquierda) y RIVAL (derecha), cada uno con cabecera;
+//   - una pastilla oscura de 56x8 por nivel distinto de cero: ATQ +6, DEF -1, A.ESP +2, D.ESP -1, VEL +2,
+//     PREC -1, EVA +1 (borde y valor verdes si sube, azules si baja).
+// Un bloque sin niveles no se pinta (ni su cabecera). El rival solo se enseña en individuales.
+// Tipo y estadisticas reales NO se pintan aqui (iran en la ventana de estado).
 // No toca la ficha del Pokemon (PartyPkm): solo lee el BattleMon que ya tiene el cliente.
 //
 // Gancho: la llamada que consulta cada fotograma si se ha elegido algo en el menu principal
@@ -17,8 +18,6 @@
 #include "server_flow.h"
 #include "battle_core.h"
 #include "battle_mon.h"
-#include "poke_party.h"
-#include "personal.h"
 #include "types.h"
 #include "main_module.h"
 
@@ -27,17 +26,22 @@
 extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
 
 // --- Ajustes de posicion (pantalla tactil, 256x192) --------------------------------------------
-#define PANEL_X 20         // x de la primera ficha (a la derecha de la flecha de la esquina, que ocupa x 0-15 y 23-38)
-#define PANEL_Y 17         // y de la primera fila (debajo de la barra del reloj, que acaba en y ~14, sobre la franja roja)
-#define PANEL_ROW_STEP 9   // separacion entre filas
-#define PANEL_COL_STEP 34  // separacion entre fichas (32 de ancho + 2)
-#define PANEL_COLS 5       // fichas por fila (5 * 34 = hasta x = 174, deja libre la esquina del icono de clima)
-#define PANEL_MAX_CHIPS 15 // 3 filas
+// Flechas de las esquinas: x 0-15 / 240-255, y 23-38 y 129-144. Barra del reloj: y 0-14. El hexagono de
+// LUCHAR empieza en x ~83 (izquierda) y ~172 (derecha) a la altura y 80-90.
+#define PANEL_OWN_X 18     // bloque propio (56 de ancho: x 18-73)
+#define PANEL_RIVAL_X 182  // bloque rival (x 182-237)
+#define PANEL_Y 17         // primera fila, debajo de la barra del reloj
+#define PANEL_ROW_STEP 9   // 8 de alto + 1 de separacion
+#define CHIP_W 56
+#define HEAD_W 40
 #define PANEL_READY_FRAMES 20
+#define PANEL_MAX_ITEMS 18 // 2 cabeceras + 14 pastillas (+ holgura)
+#define PANEL_MAX_OAM 64
 
 #define OBJB_OAM  0x07000400
 #define OBJB_VRAM 0x06600000
 #define OBJB_PAL  0x05000600
+#define OBJB_TILES 512     // 16 KB / 32 B
 #define ENGB_DISPCNT 0x04001000
 // Puntero (en el arm9) al gestor de OAM del juego: 0x540 bytes por motor, la OAM empieza en +0x100
 #define OAM_MANAGER_PTR 0x2060a80
@@ -47,147 +51,125 @@ extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
 
 // Indices de color de la paleta
 #define COL_NONE 0
-#define COL_WHITE 1
-#define COL_SHADOW 2
+#define COL_BODY 1
+#define COL_WHITE 2
 #define COL_UP 3
 #define COL_DOWN 4
-#define COL_TYPE 5
+#define COL_OWN 5
+#define COL_RIVAL 6
 
 static const u16 panelPal[16] = {
     0x0000, // 0 transparente
-    0x7fff, // 1 blanco
-    0x1084, // 2 sombra gris oscuro
+    0x1863, // 1 cuerpo oscuro de la pastilla
+    0x7fff, // 2 blanco (etiqueta)
     0x2bea, // 3 verde claro (sube)
     0x7f4c, // 4 azul claro (baja)
-    0x1b9f, // 5 amarillo (tipo)
-    0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff,
+    0x7f90, // 5 cabecera TUYO (cian claro)
+    0x31df, // 6 cabecera RIVAL (salmon)
+    0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff,
 };
 
-// --- Fuente 5x7 (bit 4 = columna izquierda) ----------------------------------------------------
+// --- Fuente 5x6 (bit 4 = columna izquierda) ----------------------------------------------------
 struct Glyph
 {
     char ch;
-    u8 rows[7];
+    u8 w;       // avance en pixeles
+    u8 rows[6];
 };
 static const Glyph glyphs[] = {
-    {'0', {0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e}},
-    {'1', {0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e}},
-    {'2', {0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f}},
-    {'3', {0x1e, 0x01, 0x01, 0x0e, 0x01, 0x01, 0x1e}},
-    {'4', {0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02}},
-    {'5', {0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e}},
-    {'6', {0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e}},
-    {'7', {0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
-    {'8', {0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e}},
-    {'9', {0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c}},
-    {'+', {0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00}},
-    {'-', {0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00}},
-    {'?', {0x0e, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04}},
-    {'A', {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}},
-    {'B', {0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e}},
-    {'C', {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}},
-    {'D', {0x1e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1e}},
-    {'E', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
-    {'F', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10}},
-    {'G', {0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f}},
-    {'H', {0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}},
-    {'I', {0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}},
-    {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f}},
-    {'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},
-    {'O', {0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}},
-    {'P', {0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10}},
-    {'R', {0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11}},
-    {'S', {0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e}},
-    {'T', {0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
-    {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}},
-    {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04}},
+    {'0', 6, {0x0e, 0x11, 0x13, 0x15, 0x19, 0x0e}},
+    {'1', 6, {0x04, 0x0c, 0x04, 0x04, 0x04, 0x0e}},
+    {'2', 6, {0x0e, 0x11, 0x02, 0x04, 0x08, 0x1f}},
+    {'3', 6, {0x1e, 0x01, 0x0e, 0x01, 0x01, 0x1e}},
+    {'4', 6, {0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02}},
+    {'5', 6, {0x1f, 0x10, 0x1e, 0x01, 0x01, 0x1e}},
+    {'6', 6, {0x0e, 0x10, 0x1e, 0x11, 0x11, 0x0e}},
+    {'7', 6, {0x1f, 0x01, 0x02, 0x04, 0x08, 0x08}},
+    {'8', 6, {0x0e, 0x11, 0x0e, 0x11, 0x11, 0x0e}},
+    {'9', 6, {0x0e, 0x11, 0x0f, 0x01, 0x01, 0x0e}},
+    {'+', 6, {0x00, 0x04, 0x04, 0x1f, 0x04, 0x04}},
+    {'-', 6, {0x00, 0x00, 0x00, 0x1f, 0x00, 0x00}},
+    {'.', 3, {0x00, 0x00, 0x00, 0x00, 0x00, 0x10}},
+    {'A', 6, {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11}},
+    {'C', 6, {0x0e, 0x11, 0x10, 0x10, 0x11, 0x0e}},
+    {'D', 6, {0x1e, 0x11, 0x11, 0x11, 0x11, 0x1e}},
+    {'E', 6, {0x1f, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
+    {'F', 6, {0x1f, 0x10, 0x1e, 0x10, 0x10, 0x10}},
+    {'I', 6, {0x0e, 0x04, 0x04, 0x04, 0x04, 0x0e}},
+    {'L', 6, {0x10, 0x10, 0x10, 0x10, 0x10, 0x1f}},
+    {'O', 6, {0x0e, 0x11, 0x11, 0x11, 0x11, 0x0e}},
+    {'P', 6, {0x1e, 0x11, 0x1e, 0x10, 0x10, 0x10}},
+    {'Q', 6, {0x0e, 0x11, 0x11, 0x15, 0x12, 0x0d}},
+    {'R', 6, {0x1e, 0x11, 0x1e, 0x14, 0x12, 0x11}},
+    {'S', 6, {0x0f, 0x10, 0x0e, 0x01, 0x01, 0x1e}},
+    {'T', 6, {0x1f, 0x04, 0x04, 0x04, 0x04, 0x04}},
+    {'U', 6, {0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}},
+    {'V', 6, {0x11, 0x11, 0x11, 0x0a, 0x0a, 0x04}},
+    {'Y', 6, {0x11, 0x11, 0x0a, 0x04, 0x04, 0x04}},
 };
 #define GLYPH_COUNT (sizeof(glyphs) / sizeof(glyphs[0]))
 
-static const u8* GlyphRows(char c)
+static const Glyph* FindGlyph(char c)
 {
     for (u32 i = 0; i < GLYPH_COUNT; ++i)
         if (glyphs[i].ch == c)
-            return glyphs[i].rows;
-    return nullptr;   // espacio u otro caracter: casilla vacia
+            return &glyphs[i];
+    return nullptr;
 }
 
-// --- Fichas -------------------------------------------------------------------------------------
-struct Chip
+// --- Contenido ----------------------------------------------------------------------------------
+// kind 0 = cabecera (side 0 TUYO, 1 RIVAL); kind 1 = pastilla de nivel (stat 0-6, level -6..+6)
+struct Item
 {
-    char ch[4];
-    u8 col[4];
+    u8 kind;
+    u8 side;
+    u8 stat;
+    s8 level;
 };
 
-static Chip chips[PANEL_MAX_CHIPS];
-static u32 chipCount = 0;
+static Item items[PANEL_MAX_ITEMS];
+static u32 itemCount = 0;
 
-static void ChipSet(Chip* chip, const char* text, u8 labelCol, u8 valueCol, u32 labelLen)
+static const char* const statNames[7] = {"ATQ", "DEF", "A.ESP", "D.ESP", "VEL", "PREC", "EVA"};
+
+static void AddItem(u8 kind, u8 side, u8 stat, int level)
 {
-    for (u32 i = 0; i < 4; ++i)
+    if (itemCount >= PANEL_MAX_ITEMS)
+        return;
+    Item* it = &items[itemCount++];
+    it->kind = kind;
+    it->side = side;
+    it->stat = stat;
+    it->level = (s8)level;
+}
+
+// Un bloque: cabecera + una pastilla por nivel distinto de cero. Sin niveles no se pinta nada.
+static void AddSide(u8 side, BattleMon* mon)
+{
+    if (!mon)
+        return;
+    const StatStageParam* st = &mon->statStageParam;
+    const u8 stages[7] = {st->AttackStage, st->DefenseStage, st->SpAttackStage, st->SpDefenseStage,
+                          st->SpeedStage,  st->AccuracyStage, st->EvasionStage};
+    bool any = false;
+    for (u32 i = 0; i < 7; ++i)
+        if (stages[i] != 6)
+            any = true;
+    if (!any)
+        return;
+    AddItem(0, side, 0, 0);
+    for (u32 i = 0; i < 7; ++i)
     {
-        chip->ch[i] = text[i];
-        chip->col[i] = (i < labelLen) ? labelCol : valueCol;
+        int level = (int)stages[i] - 6;   // 6 = sin cambio
+        if (level == 0)
+            continue;
+        if (level > 6) level = 6;
+        if (level < -6) level = -6;
+        AddItem(1, side, (u8)i, level);
     }
 }
 
-static void AddStageChip(const char* label, u8 stage)
-{
-    if (chipCount >= PANEL_MAX_CHIPS)
-        return;
-    int level = (int)stage - 6;   // 6 = sin cambio
-    if (level == 0)
-        return;
-    if (level > 6) level = 6;
-    if (level < -6) level = -6;
-    char text[4];
-    text[0] = label[0];
-    text[1] = label[1];
-    text[2] = level > 0 ? '+' : '-';
-    text[3] = (char)('0' + (level > 0 ? level : -level));
-    ChipSet(&chips[chipCount++], text, COL_WHITE, level > 0 ? COL_UP : COL_DOWN, 2);
-}
-
-static const char* const typeNames[] = {
-    "NOR", "LUC", "VOL", "VEN", "TIE", "ROC", "BIC", "FAN", "ACE", // 0-8
-    "???",                                                         // 9 (sin uso)
-    "FUE", "AGU", "PLA", "ELE", "PSI", "HIE", "DRA", "SIN",        // 10-17 -> indices 0x9-0x10 abajo
-    "HAD",
-};
-
-static void AddTypeChip(u32 type)
-{
-    if (chipCount >= PANEL_MAX_CHIPS)
-        return;
-    const char* name = "???";
-    // Tipos del juego: 0 NOR ... 8 ACE, 9 FUE ... 0x10 SIN, 0x11 HAD (con ADD_FAIRY_TYPE)
-    if (type <= 8)
-        name = typeNames[type];
-    else if (type >= 9 && type <= 0x10)
-        name = typeNames[type + 1];
-#if ADD_FAIRY_TYPE
-    else if (type == TYPE_FAIRY)
-        name = typeNames[18];
-#endif
-    char text[4] = {name[0], name[1], name[2], ' '};
-    ChipSet(&chips[chipCount++], text, COL_TYPE, COL_TYPE, 4);
-}
-
-static void AddStatChip(char label, u32 value)
-{
-    if (chipCount >= PANEL_MAX_CHIPS)
-        return;
-    if (value > 999)
-        value = 999;
-    char text[4];
-    text[0] = label;
-    text[1] = value >= 100 ? (char)('0' + value / 100) : ' ';
-    text[2] = value >= 10 ? (char)('0' + (value / 10) % 10) : ' ';
-    text[3] = (char)('0' + value % 10);
-    ChipSet(&chips[chipCount++], text, COL_WHITE, COL_WHITE, 1);
-}
-
-// Pokemon rival del cliente (hack PokeLobby): en individuales es el unico Pokemon enemigo en el campo.
+// Pokemon rival del cliente: en individuales es el unico Pokemon enemigo en el campo.
 // PokeCon.activeBattleMon se indexa por id de Pokemon (jugador 0-5, rival 12-17...); un id esta en el
 // campo si MainModule_PokeIDToPokePos devuelve una posicion < 6. En dobles (mas de un rival en el campo)
 // no se enseña ninguno: no se sabe cual esta apuntando el jugador.
@@ -214,76 +196,94 @@ static BattleMon* FindRival(BtlvCore* core)
     return count == 1 ? found : nullptr;
 }
 
-static void CollectStageChips(BattleMon* mon)
+static void CollectItems(BtlvCore* core)
 {
-    const StatStageParam* st = &mon->statStageParam;
-    AddStageChip("AT", st->AttackStage);
-    AddStageChip("DF", st->DefenseStage);
-    AddStageChip("AE", st->SpAttackStage);
-    AddStageChip("DE", st->SpDefenseStage);
-    AddStageChip("VE", st->SpeedStage);
-    AddStageChip("PR", st->AccuracyStage);
-    AddStageChip("EV", st->EvasionStage);
+    itemCount = 0;
+    AddSide(0, core->activeMon);
+    AddSide(1, FindRival(core));
 }
 
-static void CollectChips(BattleMon* mon, BattleMon* rival)
+// --- Dibujo de una pastilla en un lienzo de 64x8 --------------------------------------------------
+static void DrawText(u8 (*px)[64], u32 x, const char* text, u8 color)
 {
-    chipCount = 0;
-
-    // (a) niveles
-    CollectStageChips(mon);
-
-    // (b) tipo actual si no coincide con el de la especie (monotipo = tipo2 igual al tipo1)
-    u32 t1 = mon->type[0];
-    u32 t2 = (mon->type[1] == TYPE_NULL) ? t1 : mon->type[1];
-    u32 b1 = PML_PersonalGetParamSingle(mon->species, mon->form, Personal_Type1);
-    u32 b2 = PML_PersonalGetParamSingle(mon->species, mon->form, Personal_Type2);
-    if (b2 == TYPE_NULL)
-        b2 = b1;
-    if (t1 != b1 || t2 != b2)
+    for (; *text; ++text)
     {
-        AddTypeChip(t1);
-        if (t2 != t1)
-            AddTypeChip(t2);
+        const Glyph* g = FindGlyph(*text);
+        if (!g)
+        {
+            x += 3;
+            continue;
+        }
+        for (u32 y = 0; y < 6; ++y)
+            for (u32 b = 0; b < 5; ++b)
+                if (g->rows[y] & (0x10 >> b))
+                    px[y + 1][x + b] = color;
+        x += g->w;
     }
+}
 
-    // (c) estadisticas de combate que difieren de la ficha (Cambio Tactico, Truco Fuerza, Transformar...)
-    PartyPkm* src = mon->partySrc;
-    if (src)
+static u32 TextWidth(const char* text)
+{
+    u32 w = 0;
+    for (; *text; ++text)
     {
-        u32 sa = PokeParty_GetParam(src, PF_ATK, nullptr);
-        u32 sd = PokeParty_GetParam(src, PF_DEF, nullptr);
-        u32 ss = PokeParty_GetParam(src, PF_SPA, nullptr);
-        u32 se = PokeParty_GetParam(src, PF_SPD, nullptr);
-        u32 sv = PokeParty_GetParam(src, PF_SPE, nullptr);
-        if (mon->attack != sa) AddStatChip('A', mon->attack);
-        if (mon->defense != sd) AddStatChip('D', mon->defense);
-        if (mon->specialAttack != ss) AddStatChip('S', mon->specialAttack);
-        if (mon->specialDefense != se) AddStatChip('E', mon->specialDefense);
-        if (mon->speed != sv) AddStatChip('V', mon->speed);
+        const Glyph* g = FindGlyph(*text);
+        w += g ? g->w : 3;
     }
+    return w;
+}
 
-    // (d) niveles del rival, en una fila nueva
-    if (rival)
+static u32 ItemWidth(const Item* it) { return it->kind == 0 ? HEAD_W : CHIP_W; }
+
+static void DrawItem(u8 (*px)[64], const Item* it)
+{
+    u32 w = ItemWidth(it);
+    u8 accent;
+    if (it->kind == 0)
+        accent = it->side ? COL_RIVAL : COL_OWN;
+    else
+        accent = it->level > 0 ? COL_UP : COL_DOWN;
+
+    for (u32 y = 0; y < 8; ++y)
+        for (u32 x = 0; x < 64; ++x)
+        {
+            u8 c = COL_NONE;
+            if (x < w)
+            {
+                bool corner = (y == 0 || y == 7) && (x == 0 || x == w - 1);
+                if (!corner)
+                    c = (x < 2 || x >= w - 2) ? accent : COL_BODY;
+            }
+            px[y][x] = c;
+        }
+
+    if (it->kind == 0)
     {
-        u32 start = ((chipCount + PANEL_COLS - 1) / PANEL_COLS) * PANEL_COLS;
-        for (; chipCount < start && chipCount < PANEL_MAX_CHIPS; ++chipCount)
-            ChipSet(&chips[chipCount], "    ", COL_WHITE, COL_WHITE, 4);
-        CollectStageChips(rival);
+        DrawText(px, 5, it->side ? "RIVAL" : "TUYO", accent);
+        return;
     }
+    DrawText(px, 4, statNames[it->stat], COL_WHITE);
+    char value[3] = {it->level > 0 ? '+' : '-', (char)('0' + (it->level > 0 ? it->level : -it->level)), 0};
+    DrawText(px, w - 4 - TextWidth(value), value, accent);
 }
 
 // --- Reserva de OAM, teselas y paleta ----------------------------------------------------------
 static u8 panelShown = 0;       // 1 mientras hay OBJ nuestros en la OAM
 static u8 panelWarm = 0;        // fotogramas seguidos con el menu listo
-static u32 panelCap = 0;        // fichas con sitio reservado
-static u32 panelOam[PANEL_MAX_CHIPS];
-static u32 panelBlock[4];       // direcciones (desde el inicio de la VRAM de OBJ) de los bloques de 512 B
-static u32 panelBlocks = 0;
 static u32 panelPalSlot = 15;
-static u32 panelTileShift = 5;
-static u32 panelDrawnCount = 0xffffffff;
-static Chip panelDrawn[PANEL_MAX_CHIPS];
+static u32 panelDrawnCount = 0xffffffff;   // numero de elementos que habia al construir
+static u32 panelShownItems = 0;            // elementos con sitio reservado y dibujados (prefijo)
+static Item panelDrawn[PANEL_MAX_ITEMS];
+
+#define PIECES_MAX 3
+struct Placed
+{
+    u8 pieces;
+    u8 oam[PIECES_MAX];
+    u16 tile[PIECES_MAX];
+    u8 tiles[PIECES_MAX];   // teselas de cada pieza (4, 2, 1)
+};
+static Placed placed[PANEL_MAX_ITEMS];
 
 static inline u16 PanelOamRead(u32 idx, u32 k) { return *(volatile u16*)(OBJB_OAM + idx * 8 + k * 2); }
 
@@ -300,13 +300,19 @@ static void PanelOamWrite(u32 idx, u16 a0, u16 a1, u16 a2)
     }
 }
 
+// Estado de la reserva (se rellena en PanelPick)
+static u8 tileFree[OBJB_TILES];
+static u32 oamFree[PANEL_MAX_OAM];
+static u32 oamFreeCount = 0;
+static u32 oamFreeUsed = 0;
+
 static bool PanelPick()
 {
     u32 dispcnt = *(volatile u32*)ENGB_DISPCNT;
     if (dispcnt & (1u << 31)) return false;     // paletas extendidas de OBJ
     if (!(dispcnt & 0x10)) return false;        // mapeo 1D de teselas (el icono de Mega ya lo exige)
     if (dispcnt & (1u << 21)) return false;
-    panelTileShift = 5 + ((dispcnt >> 20) & 1); // 32 o 64 bytes por unidad de tesela
+    if ((dispcnt >> 20) & 1) return false;      // teselas de 32 B por unidad (el modo que usa el juego)
 
     static const u8 dims[3][4][2] = {
         {{1, 1}, {2, 2}, {4, 4}, {8, 8}},
@@ -314,11 +320,11 @@ static bool PanelPick()
         {{1, 2}, {1, 4}, {2, 4}, {4, 8}},
     };
 
+    for (u32 i = 0; i < OBJB_TILES; ++i)
+        tileFree[i] = 1;
     u32 usedPal = 0;
-    u32 refStart[64];
-    u32 refEnd[64];
-    u32 refCount = 0;
-    u32 oamCount = 0;
+    oamFreeCount = 0;
+    oamFreeUsed = 0;
     for (int e = 127; e >= 0; --e)
     {
         u16 a0 = PanelOamRead(e, 0);
@@ -327,8 +333,8 @@ static bool PanelPick()
         // Libre = desactivada (bit 9) o aparcada fuera de la pantalla (y >= 192): no se dibuja
         if ((a0 & 0x300) == 0x200 || ((a0 & 0x300) == 0 && (a0 & 0xff) >= 192))
         {
-            if (e > 0 && oamCount < PANEL_MAX_CHIPS)
-                panelOam[oamCount++] = (u32)e;
+            if (e > 0 && oamFreeCount < PANEL_MAX_OAM)
+                oamFree[oamFreeCount++] = (u32)e;
             continue;
         }
         bool c256 = (a0 & 0x2000) != 0;
@@ -338,15 +344,27 @@ static bool PanelPick()
         u32 size = a1 >> 14;
         if (shape > 2)
             continue;
-        if (refCount >= 64)
-            return false;   // demasiados OBJ visibles: no arriesgar
         u32 tiles = dims[shape][size][0] * dims[shape][size][1] * (c256 ? 2 : 1);
-        refStart[refCount] = (u32)(a2 & 0x3ff) << panelTileShift;
-        refEnd[refCount] = refStart[refCount] + tiles * 32;
-        ++refCount;
+        u32 start = a2 & 0x3ff;
+        for (u32 t = 0; t < tiles && start + t < OBJB_TILES; ++t)
+            tileFree[start + t] = 0;
     }
-    if (oamCount == 0)
+    if (oamFreeCount == 0)
         return false;
+
+    // Una tesela solo es libre si esta a cero (nadie la usa aunque su OBJ este aparcado)
+    for (u32 t = 0; t < OBJB_TILES; ++t)
+    {
+        if (!tileFree[t])
+            continue;
+        volatile u32* v = (volatile u32*)(OBJB_VRAM + t * 32);
+        for (u32 i = 0; i < 8; ++i)
+            if (v[i] != 0)
+            {
+                tileFree[t] = 0;
+                break;
+            }
+    }
 
     int pal = -1;
     for (int p = 15; p >= 0; --p)
@@ -357,167 +375,181 @@ static bool PanelPick()
         }
     if (pal < 0)
         return false;
-
-    // Bloques de 512 B (4 fichas) a cero y sin OBJ visible encima, de arriba abajo en los primeros 16 KB
-    panelBlocks = 0;
-    for (int slot = 31; slot >= 0 && panelBlocks < 4; --slot)
-    {
-        u32 addr = (u32)slot * 512;
-        bool clash = false;
-        for (u32 r = 0; r < refCount; ++r)
-            if (refStart[r] < addr + 512 && refEnd[r] > addr)
-            {
-                clash = true;
-                break;
-            }
-        if (clash)
-            continue;
-        volatile u32* v = (volatile u32*)(OBJB_VRAM + addr);
-        bool zero = true;
-        for (u32 i = 0; i < 128; ++i)
-            if (v[i] != 0)
-            {
-                zero = false;
-                break;
-            }
-        if (!zero)
-            continue;
-        panelBlock[panelBlocks++] = addr;
-    }
-    if (panelBlocks == 0)
-        return false;
-
     panelPalSlot = (u32)pal;
-    u32 capByBlocks = panelBlocks * 4;
-    panelCap = oamCount < capByBlocks ? oamCount : capByBlocks;
     return true;
 }
 
-static void RenderChip(volatile u32* dst, const Chip* chip)
+// Busca n teselas libres seguidas (de arriba abajo) y las marca como usadas; -1 si no hay
+static int AllocTiles(u32 n)
 {
-    u32 words[32];
-    for (u32 i = 0; i < 32; ++i)
-        words[i] = 0;
-    // Sombra (+1,+1) primero y el caracter encima
-    for (u32 pass = 0; pass < 2; ++pass)
-        for (u32 i = 0; i < 4; ++i)
-        {
-            const u8* rows = GlyphRows(chip->ch[i]);
-            if (!rows)
-                continue;
-            for (u32 y = 0; y < 7; ++y)
-                for (u32 x = 0; x < 5; ++x)
-                    if (rows[y] & (0x10 >> x))
-                    {
-                        u32 px = pass == 0 ? x + 2 : x + 1;
-                        u32 py = pass == 0 ? y + 1 : y;
-                        u32 color = pass == 0 ? COL_SHADOW : chip->col[i];
-                        u32 w = i * 8 + py;
-                        words[w] = (words[w] & ~(0xfu << (px * 4))) | (color << (px * 4));
-                    }
-        }
-    for (u32 i = 0; i < 32; ++i)
-        dst[i] = words[i];
+    for (int start = OBJB_TILES - (int)n; start >= 0; --start)
+    {
+        bool ok = true;
+        for (u32 k = 0; k < n; ++k)
+            if (!tileFree[start + k])
+            {
+                ok = false;
+                break;
+            }
+        if (!ok)
+            continue;
+        for (u32 k = 0; k < n; ++k)
+            tileFree[start + k] = 0;
+        return start;
+    }
+    return -1;
 }
 
-// Pone en la OAM (hardware y buffer del gestor) la ficha i: 32x8, 16 colores, prioridad 0
+// Pone en la OAM (hardware y buffer del gestor) las piezas del elemento i: 32x8 + 16x8 + 8x8
+// (la cabecera, 32x8 + 8x8)
 static void PanelOamPut(u32 i)
 {
-    u32 addr = panelBlock[i / 4] + (i % 4) * 128;
-    u32 col = i % PANEL_COLS;
-    u32 row = i / PANEL_COLS;
-    u32 x = PANEL_X + col * PANEL_COL_STEP;
+    const Item* it = &panelDrawn[i];
+    const Placed* pl = &placed[i];
+    // Posicion: bloque segun el lado, fila segun el orden dentro del bloque
+    u32 row = 0;
+    for (u32 j = 0; j < i; ++j)
+        if (panelDrawn[j].side == it->side)
+            ++row;
+    u32 x = it->side ? PANEL_RIVAL_X : PANEL_OWN_X;
     u32 y = PANEL_Y + row * PANEL_ROW_STEP;
-    PanelOamWrite(panelOam[i],
-                 (u16)((y & 0xff) | (1 << 14)),
-                 (u16)((x & 0x1ff) | (1 << 14)),
-                 (u16)(((addr >> panelTileShift) & 0x3ff) | (panelPalSlot << 12)));
+    for (u32 k = 0; k < pl->pieces; ++k)
+    {
+        // forma/tamano por numero de teselas: 4 = 32x8 (forma 1, tam 1), 2 = 16x8 (1, 0), 1 = 8x8 (0, 0)
+        u32 tn = pl->tiles[k];
+        u32 shape = tn == 1 ? 0 : 1;
+        u32 size = tn == 4 ? 1 : 0;
+        PanelOamWrite(pl->oam[k],
+                     (u16)((y & 0xff) | (shape << 14)),
+                     (u16)((x & 0x1ff) | (size << 14)),
+                     (u16)((pl->tile[k] & 0x3ff) | (panelPalSlot << 12)));
+        x += tn * 8;
+    }
 }
 
-static void PanelHide()
+static void PanelClear()
 {
     if (!panelShown)
         return;
+    for (u32 i = 0; i < panelShownItems; ++i)
+        for (u32 k = 0; k < placed[i].pieces; ++k)
+        {
+            PanelOamWrite(placed[i].oam[k], 0x0200, 0, 0);
+            // Deja las teselas a cero: vuelven a estar libres para el icono de Mega y el propio juego
+            volatile u32* v = (volatile u32*)(OBJB_VRAM + placed[i].tile[k] * 32);
+            for (u32 w = 0; w < (u32)placed[i].tiles[k] * 8; ++w)
+                v[w] = 0;
+        }
     panelShown = 0;
-    for (u32 i = 0; i < panelCap; ++i)
-        PanelOamWrite(panelOam[i], 0x0200, 0, 0);
-    // Deja las teselas a cero: vuelven a estar libres para el icono de Mega y para el propio juego
-    for (u32 b = 0; b < panelBlocks; ++b)
-    {
-        volatile u32* v = (volatile u32*)(OBJB_VRAM + panelBlock[b]);
-        for (u32 i = 0; i < 128; ++i)
-            v[i] = 0;
-    }
+    panelShownItems = 0;
     panelDrawnCount = 0xffffffff;
-    panelCap = 0;
-    panelBlocks = 0;
 }
 
-static bool ChipsEqual(const Chip* a, const Chip* b)
+static bool ItemsEqual(const Item* a, const Item* b)
 {
-    for (u32 i = 0; i < 4; ++i)
-        if (a->ch[i] != b->ch[i] || a->col[i] != b->col[i])
-            return false;
-    return true;
+    return a->kind == b->kind && a->side == b->side && a->stat == b->stat && a->level == b->level;
 }
 
-static void PanelUpdate(BtlvCore* core)
+// Escribe en VRAM tn teselas desde la columna col (en teselas) del lienzo
+static void WriteTiles(u32 tile, const u8 (*px)[64], u32 col, u32 tn)
 {
-    BattleMon* mon = core->activeMon;
-    if (!mon)
+    for (u32 t = 0; t < tn; ++t)
     {
-        PanelHide();
-        return;
+        volatile u32* dst = (volatile u32*)(OBJB_VRAM + (tile + t) * 32);
+        for (u32 y = 0; y < 8; ++y)
+        {
+            u32 word = 0;
+            for (u32 x = 0; x < 8; ++x)
+                word |= (u32)(px[y][(col + t) * 8 + x] & 0xf) << (x * 4);
+            dst[y] = word;
+        }
     }
-    CollectChips(mon, FindRival(core));
-    if (chipCount == 0)
-    {
-        PanelHide();
-        return;
-    }
-    if (!panelShown)
-    {
-        if (!PanelPick())
-            return;
-        panelShown = 1;
-    }
+}
 
-    u32 n = chipCount < panelCap ? chipCount : panelCap;
-    bool same = (panelDrawnCount == n);
-    for (u32 i = 0; same && i < n; ++i)
-        if (!ChipsEqual(&chips[i], &panelDrawn[i]))
-            same = false;
-    if (same)
-    {
-        // El gestor de OAM del juego vacia su buffer (y con el la OAM) cada fotograma: lo que se
-        // escribio una vez desaparece (savestate de la h7: panelShown = 1, teselas y paleta intactas,
-        // OAM 124-127 a y = 192). Hay que volver a poner las entradas en cada llamada, como el icono de Mega.
-        for (u32 i = 0; i < n; ++i)
-            PanelOamPut(i);
+static void PanelBuild()
+{
+    if (!PanelPick())
         return;
-    }
-
-    // Paleta y teselas de las fichas
     volatile u16* p = (volatile u16*)(OBJB_PAL + panelPalSlot * 32);
     for (u32 i = 0; i < 16; ++i)
         if (p[i] != panelPal[i])
             p[i] = panelPal[i];
-    for (u32 i = 0; i < n; ++i)
+
+    static const u8 chipTiles[3] = {4, 2, 1};   // 56 de ancho
+    static const u8 headTiles[2] = {4, 1};      // 40 de ancho
+    u32 n = 0;
+    for (u32 i = 0; i < itemCount; ++i)
     {
-        u32 addr = panelBlock[i / 4] + (i % 4) * 128;
-        RenderChip((volatile u32*)(OBJB_VRAM + addr), &chips[i]);
-        panelDrawn[i] = chips[i];
-        PanelOamPut(i);
+        bool head = items[i].kind == 0;
+        u32 npieces = head ? 2 : 3;
+        u32 piece[PIECES_MAX];
+        bool ok = (oamFreeUsed + npieces <= oamFreeCount);
+        for (u32 k = 0; ok && k < npieces; ++k)
+        {
+            int t = AllocTiles(head ? headTiles[k] : chipTiles[k]);
+            if (t < 0)
+                ok = false;
+            else
+                piece[k] = (u32)t;
+        }
+        if (!ok)
+            break;   // no cabe: lo que falte no se enseña (primero se pierde el final del rival)
+
+        u8 px[8][64];
+        DrawItem(px, &items[i]);
+        Placed* pl = &placed[i];
+        pl->pieces = (u8)npieces;
+        u32 col = 0;
+        for (u32 k = 0; k < npieces; ++k)
+        {
+            u32 tn = head ? headTiles[k] : chipTiles[k];
+            pl->oam[k] = (u8)oamFree[oamFreeUsed++];
+            pl->tile[k] = (u16)piece[k];
+            pl->tiles[k] = (u8)tn;
+            WriteTiles(piece[k], px, col, tn);
+            col += tn;
+        }
+        panelDrawn[i] = items[i];
+        n = i + 1;
     }
-    // Fichas que ya no hacen falta
-    for (u32 i = n; i < panelCap; ++i)
-        PanelOamWrite(panelOam[i], 0x0200, 0, 0);
-    panelDrawnCount = n;
+    panelDrawnCount = itemCount;
+    panelShownItems = n;
+    panelShown = n ? 1 : 0;
+}
+
+static void PanelUpdate(BtlvCore* core)
+{
+    if (!core->activeMon)
+    {
+        PanelClear();
+        return;
+    }
+    CollectItems(core);
+    if (itemCount == 0)
+    {
+        PanelClear();
+        return;
+    }
+    bool same = (panelShown && panelDrawnCount == itemCount);
+    for (u32 i = 0; same && i < panelShownItems; ++i)
+        if (!ItemsEqual(&items[i], &panelDrawn[i]))
+            same = false;
+    if (!same)
+    {
+        PanelClear();
+        PanelBuild();
+    }
+    // El gestor de OAM del juego vacia su buffer (y con el la OAM) cada fotograma: lo que se escribio
+    // una vez desaparece (savestate de la h7). Hay que volver a poner las entradas en cada llamada,
+    // como el icono de Mega.
+    if (panelShown)
+        for (u32 i = 0; i < panelShownItems; ++i)
+            PanelOamPut(i);
 }
 
 extern "C" void StatPanelHide()
 {
-    PanelHide();
+    PanelClear();
     panelWarm = 0;
 }
 
