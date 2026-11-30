@@ -2698,6 +2698,9 @@ Symbols:
   - Name: BattleViewCmd_UI_SelectMove_Wait
     Segment: 0xA7
     Address: 0x21cf181
+  - Name: BattleViewCmd_UI_SelectAction_Poll
+    Segment: 0xA7
+    Address: 0x21cf071
   - Name: BattleClient_ActionSelectFight
     Segment: 0xA7
     Address: 0x21b3c41
