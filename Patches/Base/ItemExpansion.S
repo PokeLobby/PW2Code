@@ -70,13 +70,17 @@ FULL_COPY_36_0x21A0F08:                 @ objeto de los Pokemon de entrenador
     .hword LIMITE, 0
     .size FULL_COPY_36_0x21A0F08, . - FULL_COPY_36_0x21A0F08
 
-FULL_COPY_36_0x21ACD88:                 @ icono de objeto de la mochila
-    .hword LIMITE, 0
-    .size FULL_COPY_36_0x21ACD88, . - FULL_COPY_36_0x21ACD88
+@ Icono de objeto de la tienda (ovl 36, ShopUI_LoadItemSprite 0x21accdc) e icono de objeto de ovl 60 (0x21e73bc): estas dos funciones cargan el literal 0x27E en r4 y
+@ lo usan ADEMAS como base de los desplazamientos de su estructura ([r5 + r4 - 0x5e], etc.); subir el literal (como en los demas sitios) desplazaba esos punteros y la
+@ tienda se quedaba en blanco y se colgaba. El literal se deja en 0x27E y se cambia la comprobacion "id > 638" (cmp r6, r4 + bhi) por "id >= 1024" (lsrs r7, r6, #10 + bne;
+@ r7 esta libre ahi). Un id entre 683 y 1023 llega a GetItemGraphicsDatID, que lo trata como 0 (icono vacio).
+FULL_COPY_36_0x21ACCE6:
+    .hword 0x0AB7, 0xD132
+    .size FULL_COPY_36_0x21ACCE6, . - FULL_COPY_36_0x21ACCE6
 
-FULL_COPY_60_0x21E7440:                 @ icono de objeto (menu)
-    .hword LIMITE, 0
-    .size FULL_COPY_60_0x21E7440, . - FULL_COPY_60_0x21E7440
+FULL_COPY_60_0x21E73C6:                 @ icono de objeto (ovl 60), mismo caso que la tienda
+    .hword 0x0AB7, 0xD133
+    .size FULL_COPY_60_0x21E73C6, . - FULL_COPY_60_0x21E73C6
 
 FULL_COPY_142_0x21A04A8:                @ menu de la mochila: acciones sobre un objeto
     .hword LIMITE, 0
