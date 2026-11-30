@@ -486,13 +486,26 @@ static u16 WinScale(u16 c, u32 pct)
 static const u16 winTypeCol[18] = {
     0x3e95, 0x14b8, 0x7a35, 0x50f4, 0x32fc, 0x1a96, 0x0ef4, 0x494e, 0x66d6, 0x1a1d, 0x7a4c, 0x270f, 0x175e, 0x415f, 0x6b72, 0x7ccd, 0x214e, 0x561a};
 
+// Teselas del BG3: indices 0-511 = 0x14000-0x17fff y 576-... = 0x18800-... (0x18000-0x187ff son del BG2 del
+// menu: en la base v12 el juego carga ahi 63 teselas, en la antigua solo 16). Las 30 celdas interiores de la
+// ultima fila (y 184-191: solo fondo, iguales entre si) comparten tesela: 675 teselas distintas + la en blanco.
+#define WIN_BG2_TILES 64
+#define WIN_UNIQUE_CELLS 675
 static inline u32 WinTileIdx(u32 cell)
 {
-    u32 t = cell + 1;       // la tesela 0 queda en blanco (filas del reloj)
+    u32 k = cell;
+    if (cell >= 21 * 32)
+    {
+        u32 cx = cell - 21 * 32;
+        k = 21 * 32 + (cx == 0 ? 0 : (cx == 31 ? 2 : 1));
+    }
+    u32 t = k + 1;          // la tesela 0 queda en blanco (filas del reloj)
     if (t >= 512)
-        t += 16;            // 0x18000-0x181ff (16 teselas) las usa BG2
+        t += WIN_BG2_TILES;
     return t;
 }
+#define WIN_TILES2_OFF (WIN_TILE_OFF + (512 + WIN_BG2_TILES) * 32)
+#define WIN_TILES2_N (WIN_UNIQUE_CELLS + 1 - 512)
 
 static inline volatile u16* WinHalf(u32 x, u32 y)
 {
@@ -1545,7 +1558,7 @@ static void WinOpen(BtlvCore* core)
     u32 dispcnt = *(volatile u32*)ENGB_DISPCNT;
     if (dispcnt & (1u << 30))
         return;                       // paletas extendidas de BG: no es el modo que usa el juego
-    if (!WinRangeZero(WIN_TILE_OFF, 512 * 32) || !WinRangeZero(WIN_TILE_OFF + 528 * 32, 193 * 32) ||
+    if (!WinRangeZero(WIN_TILE_OFF, 512 * 32) || !WinRangeZero(WIN_TILES2_OFF, WIN_TILES2_N * 32) ||
         !WinRangeZero(WIN_MAP_OFF, 24 * 32 * 2))
         return;                       // la VRAM necesaria no esta libre: no se abre
     WinBuildList(core);
@@ -1582,8 +1595,8 @@ static void WinClose()
     volatile u32* t = (volatile u32*)(WIN_BGVRAM + WIN_TILE_OFF);
     for (u32 i = 0; i < 512 * 8; ++i)
         t[i] = 0;
-    t = (volatile u32*)(WIN_BGVRAM + WIN_TILE_OFF + 528 * 32);
-    for (u32 i = 0; i < 193 * 8; ++i)
+    t = (volatile u32*)(WIN_BGVRAM + WIN_TILES2_OFF);
+    for (u32 i = 0; i < WIN_TILES2_N * 8; ++i)
         t[i] = 0;
     volatile u16* p = (volatile u16*)(ENGB_BGPAL + WIN_PALNUM * 32);
     for (u32 i = 0; i < 16; ++i)
