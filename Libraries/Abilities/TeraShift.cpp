@@ -5,20 +5,29 @@
 
 #include "server_flow.h"
 
-// TERA SHIFT
+// TERA SHIFT (Teraformacion) para cualquier especie (streamers-serie-2#30)
+// Sin cambio de forma ni comprobar especie: cada vez que entra al campo, +1 Defensa y +1 Def. Especial
+// (con cartel de la habilidad). TeraShell y TeraformZero no se tocan.
 extern "C" void HandlerTeraShift(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID)) {
-        BattleMon* currentMon = Handler_GetBattleMon(serverFlow, pokemonSlot);
-        // TODO: ADD TERAPAGOS
-        if (BattleMon_GetSpecies(currentMon) == PKM_NULL &&
-            BattleMon_GetValue(currentMon, VALUE_FORM) == 0) {
-            HandlerParam_ChangeForm* changeForm;
-            changeForm = (HandlerParam_ChangeForm*)BattleHandler_PushWork(serverFlow, EFFECT_CHANGE_FORM, pokemonSlot);
-            changeForm->header.flags |= HANDLER_ABILITY_POPUP_FLAG;
-            changeForm->pokeID = pokemonSlot;
-            changeForm->newForm = 1;
-            BattleHandler_PopWork(serverFlow, changeForm);
-        }
+        BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_ADD, pokemonSlot);
+
+        HandlerParam_ChangeStatStage* statChange;
+        statChange = (HandlerParam_ChangeStatStage*)BattleHandler_PushWork(serverFlow, EFFECT_CHANGE_STAT_STAGE, pokemonSlot);
+        statChange->pokeCount = 1;
+        statChange->pokeID[0] = pokemonSlot;
+        statChange->stat = STATSTAGE_DEFENSE;
+        statChange->volume = 1;
+        BattleHandler_PopWork(serverFlow, statChange);
+
+        statChange = (HandlerParam_ChangeStatStage*)BattleHandler_PushWork(serverFlow, EFFECT_CHANGE_STAT_STAGE, pokemonSlot);
+        statChange->pokeCount = 1;
+        statChange->pokeID[0] = pokemonSlot;
+        statChange->stat = STATSTAGE_SPECIAL_DEFENSE;
+        statChange->volume = 1;
+        BattleHandler_PopWork(serverFlow, statChange);
+
+        BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_REMOVE, pokemonSlot);
     }
 }
 BattleEventHandlerTableEntry TeraShiftHandlers[]{
