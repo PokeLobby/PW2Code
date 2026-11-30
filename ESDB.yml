@@ -2716,6 +2716,12 @@ Symbols:
   - Name: BattleClient_GetWeather
     Segment: 0xA7
     Address: 0x21b91c9
+  - Name: BattleEvent_SeekItem
+    Segment: 0xA7
+    Address: 0x21bcb7d
+  - Name: BattleEvent_GetNextItem
+    Segment: 0xA7
+    Address: 0x21bcbb1
   - Name: BattleAction_SetNull
     Segment: 0xA7
     Address: 0x21bdc9d

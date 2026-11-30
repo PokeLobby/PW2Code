@@ -24,6 +24,9 @@
 #include "nds/fs.h"
 #include "nds/hid.h"
 #include "system/game_input.h"
+#include "include/BattleField.h"
+
+extern BattleFieldExt* g_BattleField;
 
 // Resultado de la eleccion del menu principal (0 = todavia nada); es la funcion original de la llamada
 // que se sustituye
@@ -728,6 +731,175 @@ static void WinPutPal()
             p[i] = winPal[i];
 }
 
+// --- Linea EFECTO: estado de la habilidad del Pokemon mostrado (streamers-serie-2#31) ---------------------
+// Lee flags de campo por slot (g_BattleField, solo lectura) y el `work` del BattleEventItem de la habilidad del
+// Pokemon (busca el item con BattleEvent_SeekItem / GetNextItem, solo lectura). No cambia ninguna estructura.
+extern "C" BattleEventItem* BattleEvent_SeekItem(u32 factorType, u32 dependID);
+extern "C" BattleEventItem* BattleEvent_GetNextItem(BattleEventItem* item);
+extern "C" u8 CanMegaEvolve(BattleMon* battleMon);
+
+static BattleEventItem* WinAbilItem(u32 slot, u32 abil)
+{
+    for (BattleEventItem* it = BattleEvent_SeekItem(EVENTITEM_ABILITY, slot); it; it = BattleEvent_GetNextItem(it))
+        if (it->subID == abil)
+            return it;
+    return nullptr;
+}
+
+static char* WinCat(char* d, const char* s)
+{
+    while (*s)
+        *d++ = *s++;
+    *d = 0;
+    return d;
+}
+
+// Rellena out con el texto de la linea y devuelve el color (0 = sin linea). Rival: solo estados ya publicos
+// (los que el juego ya ha ensenado con cartel, mensaje o animacion); nunca "intacto/disponible/sin presa".
+// sin tablas de saltos: el switch generaria __gnu_thumb1_case_*, que RPMTool no resuelve (valdria 0)
+__attribute__((optimize("no-jump-tables"))) static u8 WinEffectLine(BattleMon* mon, bool own, FSFile* f, b32 isOpen, char* out)
+{
+    out[0] = 0;
+    if (!g_BattleField)
+        return 0;
+    u32 slot = BattleMon_GetID(mon);
+    u32 ab = mon->currentAbility ? mon->currentAbility : mon->ability;
+    BattleEventItem* it = WinAbilItem(slot, ab);
+    u32 w0 = it ? it->work[0] : 0;
+    u32 half = mon->maxHP / 2;
+    if (half == 0)
+        half = 1;
+
+    // Anfitrion de Comandar: no tiene por que llevar la habilidad (Dondozo)
+    if (BattleField_IsDondozoPaired(slot))
+    {
+        for (u32 i = 0; i < winCount; ++i)
+        {
+            u32 s2 = BattleMon_GetID(winMons[i]);
+            if (s2 == slot)
+                continue;
+            u32 a2 = winMons[i]->currentAbility ? winMons[i]->currentAbility : winMons[i]->ability;
+            BattleEventItem* c = a2 == ABIL_COMMANDER ? WinAbilItem(s2, a2) : nullptr;
+            if (c && c->work[1] > 0 && c->work[0] == slot)
+            {
+                char nm[24];
+                WinLoadText(f, isOpen, 90, winMons[i]->species, nm, sizeof(nm));
+                WinCat(WinCat(out, "LLEVA A "), nm);
+                return W_UP;
+            }
+        }
+    }
+    bool mega = false;
+    if (ab == ABIL_SCHOOLING || ab == ABIL_ZERO_TO_HERO)
+    {
+        u8 m = CanMegaEvolve(mon);
+        mega = m && m == mon->form;
+    }
+    switch (ab)
+    {
+    case ABIL_DISGUISE:
+    {
+        bool broken = BattleField_CheckSupersweetSyrupFlag(slot) != 0;
+        if (!broken && !own) return 0;
+        WinCat(out, broken ? "DISFRAZ ROTO" : "DISFRAZ INTACTO");
+        return broken ? W_DIM : W_UP;
+    }
+    case ABIL_ICE_FACE:
+    {
+        bool broken = BattleField_CheckParadoxAbilityFlag(slot) != 0;
+        if (!broken && !own) return 0;
+        WinCat(out, broken ? "CARA DE HIELO ROTA" : "CARA DE HIELO INTACTA");
+        return broken ? W_DIM : W_UP;
+    }
+    case ABIL_SHIELDS_DOWN:
+    {
+        bool fallen = it && it->work[0] != 0;
+        if (own)
+            fallen = fallen || mon->currentHP <= half;
+        else if (!fallen)
+            return 0;
+        WinCat(out, fallen ? "ESCUDO CAIDO" : "ESCUDO ACTIVO: INMUNE A ESTADOS");
+        return fallen ? W_DIM : W_UP;
+    }
+    case ABIL_POWER_CONSTRUCT:
+    {
+        bool used = BattleField_CheckIntrepidSwordFlag(slot) != 0;
+        if (!used && !own) return 0;
+        WinCat(out, used ? "CURA GASTADA" : "CURA DISPONIBLE");
+        return used ? W_DIM : W_UP;
+    }
+    case ABIL_BATTLE_BOND:
+    {
+        bool used = BattleField_CheckBattleBondFlag(slot) != 0;
+        if (!used && !own) return 0;
+        WinCat(out, used ? "YA USADO" : "DISPONIBLE");
+        return used ? W_DIM : W_UP;
+    }
+    case ABIL_EMBODY_ASPECT_TEAL:
+    case ABIL_EMBODY_ASPECT_HEARTHFLAME:
+    case ABIL_EMBODY_ASPECT_WELLSPRING:
+    case ABIL_EMBODY_ASPECT_CORNERSTONE:
+    {
+        bool used = BattleField_CheckEmbodyAspectFlag(slot) != 0;
+        if (!used && !own) return 0;
+        WinCat(out, used ? "YA USADO" : "DISPONIBLE");
+        return used ? W_DIM : W_UP;
+    }
+    case ABIL_SCHOOLING:
+        if (mega)
+        {
+            if (!own) return 0;
+            WinCat(out, "SIN EFECTO: MEGA");
+            return W_DIM;
+        }
+        if (!it || (!own && !w0)) return 0;
+        WinCat(out, w0 ? "BANCO FORMADO" : "BANCO DESHECHO");
+        return w0 ? W_UP : W_DIM;
+    case ABIL_ZERO_TO_HERO:
+    {
+        if (mega)
+        {
+            if (!own) return 0;
+            WinCat(out, "SIN EFECTO: MEGA");
+            return W_DIM;
+        }
+        bool active = it && w0 != 0;
+        if (!active && !own) return 0;
+        WinCat(out, active ? "HEROE ACTIVO" : "AUN NO SE HA RETIRADO");
+        return active ? W_UP : W_WHITE;
+    }
+    case ABIL_STANCE_CHANGE:
+        if (!it) return 0;
+        if (it->work[4] == 2) { WinCat(out, "FORMA FILO"); return W_UP; }
+        if (it->work[4] == 1 && own) { WinCat(out, "FORMA ESCUDO"); return W_UP; }
+        return 0;
+    case ABIL_COMMANDER:
+        if (it && it->work[1] > 0 && it->work[0] < 24)
+        {
+            BattleMon* host = nullptr;
+            for (u32 i = 0; i < winCount; ++i)
+                if (BattleMon_GetID(winMons[i]) == it->work[0])
+                    host = winMons[i];
+            char nm[24];
+            nm[0] = 0;
+            if (host)
+                WinLoadText(f, isOpen, 90, host->species, nm, sizeof(nm));
+            WinCat(WinCat(out, "DENTRO DE "), nm);
+            return W_UP;
+        }
+        return 0;
+    case ABIL_HUNGER_SWITCH:
+        if (!own || !it) return 0;
+        WinCat(out, w0 ? "RUEDA AURAL: SINIESTRO" : "RUEDA AURAL: ELECTRICO");
+        return W_UP;
+    case ABIL_GULP_MISSILE:
+        if (!own || !it) return 0;
+        WinCat(out, w0 == 0 ? "SIN PRESA" : (w0 == 1 ? "PRESA: BAJA DEFENSA" : "PRESA: PARALIZA"));
+        return w0 == 0 ? W_DIM : W_UP;
+    }
+    return 0;
+}
+
 static void WinDrawPage()
 {
     BattleMon* mon = winMons[winSel];
@@ -756,6 +928,8 @@ static void WinDrawPage()
         if (mon->heldItem)
             WinLoadText(&f, isOpen, 64, mon->heldItem, item, sizeof(item));
     }
+    char eff[48];
+    u8 effCol = WinEffectLine(mon, own, &f, isOpen, eff);
     if (isOpen)
         romfs_fclose(&f);
     if (!name[0])
@@ -896,6 +1070,12 @@ static void WinDrawPage()
         *e++ = (char)('0' + m % 10);
         *e = 0;
         WinText(242 - (int)TextWidth(mult), y + 1, mult, level > 0 ? W_UP : (level < 0 ? W_DOWN : W_DIM));
+    }
+
+    if (effCol && eff[0])
+    {
+        WinText(12, 154, "EFECTO", W_DIM);
+        WinText(56, 154, eff, effCol);
     }
 
     WinText(12, 176, "SELECT: CERRAR", W_DIM);
