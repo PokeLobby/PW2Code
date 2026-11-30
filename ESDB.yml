@@ -2701,6 +2701,9 @@ Symbols:
   - Name: BattleViewCmd_UI_SelectMove_Wait
     Segment: 0xA7
     Address: 0x21cf181
+  - Name: BattleViewCmd_UI_SelectAction_Poll
+    Segment: 0xA7
+    Address: 0x21cf071
   - Name: BattleClient_ActionSelectFight
     Segment: 0xA7
     Address: 0x21b3c41
@@ -2713,6 +2716,15 @@ Symbols:
   - Name: BattleClient_ActionSelect_Root
     Segment: 0xA7
     Address: 0x21b3669
+  - Name: BattleClient_GetWeather
+    Segment: 0xA7
+    Address: 0x21b91c9
+  - Name: BattleEvent_SeekItem
+    Segment: 0xA7
+    Address: 0x21bcb7d
+  - Name: BattleEvent_GetNextItem
+    Segment: 0xA7
+    Address: 0x21bcbb1
   - Name: BattleAction_SetNull
     Segment: 0xA7
     Address: 0x21bdc9d
@@ -4057,3 +4069,9 @@ Symbols:
   - Name: dword_2026818
     Segment: 0x0
     Address: 0x2026819
+  - Name: memcpy
+    Segment: 0x0
+    Address: 0x2083990
+  - Name: __aeabi_uidivmod
+    Segment: 0x0
+    Address: 0x208d894

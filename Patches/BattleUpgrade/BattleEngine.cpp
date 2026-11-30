@@ -908,9 +908,12 @@ extern "C" u8 CanMegaEvolve(BattleMon* battleMon)
     return 0;
 }
 
+extern "C" void StatPanelHide();
 extern "C" void BattleAction_SetNull(BattleActionParam* actionParam);
 extern "C" void THUMB_BRANCH_LINK_BattleClient_ActionSelect_Root_0x58(BattleActionParam* actionParam)
 {
+    // Hack PokeLobby (#31): empieza un menu principal nuevo: fuera el panel de estado de StatPanel.cpp
+    StatPanelHide();
     if (megaEvolveFlag != ALREADY_MEGA)
     {
         // Reset the Mega-Evolution flag if the deleted action was supposed to Mega-Evolve

@@ -1,0 +1,1272 @@
+// Hack PokeLobby (streamers-serie-2#31): aviso de la ventana de estado en la pantalla tactil del menu
+// principal de combate (LUCHAR / BOLSA / POKEMON / HUIR).
+//
+// Una sola pastilla "SELECT: ESTADO" arriba a la izquierda (OBJ propios en el motor B, como el icono de Mega de
+// BattleEngine.cpp: entradas de OAM libres, teselas de VRAM de OBJ a cero y una paleta de OBJ sin usar, elegidas
+// leyendo el estado real). Texto claro sobre pastilla oscura con borde, siempre legible. Texto y borde blancos si
+// todos los niveles de estadistica de todos los Pokemon del campo estan a cero; amarillos si alguno no lo esta
+// (los tipos y las estadisticas contra la ficha se ven dentro de la ventana, no aqui). Se pinta UNA vez al
+// aparecer (teselas y OAM elegidas una sola vez): cada fotograma solo se repone la OAM, y el cambio de color es
+// solo un cambio de paleta cuando el estado cambia de verdad. Se oculta mientras la ventana de estado esta
+// abierta y al salir del menu. No toca la ficha del Pokemon (PartyPkm).
+//
+// Gancho: la llamada que consulta cada fotograma si se ha elegido algo en el menu principal
+// (BattleClient_ActionSelect_Root, estado 4, 0x21b3776 -> 0x21cf070).
+#include "settings.h"
+#include "BattleEngine.h"
+#include "server_flow.h"
+#include "battle_core.h"
+#include "battle_mon.h"
+#include "types.h"
+#include "main_module.h"
+#include "poke_party.h"
+#include "conditions.h"
+#include "nds/fs.h"
+#include "nds/hid.h"
+#include "system/game_input.h"
+#include "include/BattleField.h"
+
+extern BattleFieldExt* g_BattleField;
+
+// Resultado de la eleccion del menu principal (0 = todavia nada); es la funcion original de la llamada
+// que se sustituye
+extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
+
+// --- Ajustes de posicion (pantalla tactil, 256x192) --------------------------------------------
+// Flechas de las esquinas: x 0-15 / 240-255, y 23-38 y 129-144. Barra del reloj: y 0-14. Icono de clima: x 209-249,
+// y 20-53. La pastilla (x 18-105, y 17-26) no toca ninguno.
+#define PANEL_X 18
+#define PANEL_Y 17
+#define PILL_W 88            // 11 teselas
+#define PANEL_READY_FRAMES 20
+#define PANEL_MAX_OAM 64
+
+#define OBJB_OAM  0x07000400
+#define OBJB_VRAM 0x06600000
+#define OBJB_PAL  0x05000600
+#define OBJB_TILES 512     // 16 KB / 32 B
+#define ENGB_DISPCNT 0x04001000
+// Puntero (en el arm9) al gestor de OAM del juego: 0x540 bytes por motor, la OAM empieza en +0x100
+#define OAM_MANAGER_PTR 0x2060a80
+#define OAM_MANAGER_STRIDE 0x540
+#define OAM_MANAGER_OAM_OFFSET 0x100
+#define OAM_MANAGER_ENGINE_B 1
+
+// Indices de color de la paleta
+#define COL_NONE 0
+#define COL_BODY 1
+#define COL_EDGE 2   // borde
+#define COL_TEXT 3   // texto
+
+#define COL_BODY_RGB 0x1863
+#define COL_NORMAL_RGB 0x7fff   // blanco: ningun nivel cambiado
+#define COL_LIT_RGB 0x03ff      // amarillo: algun nivel cambiado
+
+// --- Fuente 5x6 (bit 4 = columna izquierda) ----------------------------------------------------
+struct Glyph
+{
+    char ch;
+    u8 w;       // avance en pixeles
+    u8 rows[6];
+};
+static const Glyph glyphs[] = {
+    {'0', 6, {0x0e, 0x11, 0x13, 0x15, 0x19, 0x0e}},
+    {'1', 6, {0x04, 0x0c, 0x04, 0x04, 0x04, 0x0e}},
+    {'2', 6, {0x0e, 0x11, 0x02, 0x04, 0x08, 0x1f}},
+    {'3', 6, {0x1e, 0x01, 0x0e, 0x01, 0x01, 0x1e}},
+    {'4', 6, {0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02}},
+    {'5', 6, {0x1f, 0x10, 0x1e, 0x01, 0x01, 0x1e}},
+    {'6', 6, {0x0e, 0x10, 0x1e, 0x11, 0x11, 0x0e}},
+    {'7', 6, {0x1f, 0x01, 0x02, 0x04, 0x08, 0x08}},
+    {'8', 6, {0x0e, 0x11, 0x0e, 0x11, 0x11, 0x0e}},
+    {'9', 6, {0x0e, 0x11, 0x0f, 0x01, 0x01, 0x0e}},
+    {'+', 6, {0x00, 0x04, 0x04, 0x1f, 0x04, 0x04}},
+    {'-', 6, {0x00, 0x00, 0x00, 0x1f, 0x00, 0x00}},
+    {'.', 3, {0x00, 0x00, 0x00, 0x00, 0x00, 0x10}},
+    {'A', 6, {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11}},
+    {'C', 6, {0x0e, 0x11, 0x10, 0x10, 0x11, 0x0e}},
+    {'D', 6, {0x1e, 0x11, 0x11, 0x11, 0x11, 0x1e}},
+    {'E', 6, {0x1f, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
+    {'F', 6, {0x1f, 0x10, 0x1e, 0x10, 0x10, 0x10}},
+    {'I', 6, {0x0e, 0x04, 0x04, 0x04, 0x04, 0x0e}},
+    {'L', 6, {0x10, 0x10, 0x10, 0x10, 0x10, 0x1f}},
+    {'O', 6, {0x0e, 0x11, 0x11, 0x11, 0x11, 0x0e}},
+    {'P', 6, {0x1e, 0x11, 0x1e, 0x10, 0x10, 0x10}},
+    {'Q', 6, {0x0e, 0x11, 0x11, 0x15, 0x12, 0x0d}},
+    {'R', 6, {0x1e, 0x11, 0x1e, 0x14, 0x12, 0x11}},
+    {'S', 6, {0x0f, 0x10, 0x0e, 0x01, 0x01, 0x1e}},
+    {'T', 6, {0x1f, 0x04, 0x04, 0x04, 0x04, 0x04}},
+    {'U', 6, {0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}},
+    {'V', 6, {0x11, 0x11, 0x11, 0x0a, 0x0a, 0x04}},
+    {'Y', 6, {0x11, 0x11, 0x0a, 0x04, 0x04, 0x04}},
+    {'B', 6, {0x1e, 0x11, 0x1e, 0x11, 0x11, 0x1e}},
+    {'G', 6, {0x0e, 0x10, 0x17, 0x11, 0x11, 0x0e}},
+    {'H', 6, {0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}},
+    {'J', 6, {0x07, 0x02, 0x02, 0x02, 0x12, 0x0c}},
+    {'K', 6, {0x11, 0x12, 0x1c, 0x12, 0x11, 0x11}},
+    {'M', 6, {0x11, 0x1b, 0x15, 0x11, 0x11, 0x11}},
+    {'N', 6, {0x11, 0x19, 0x15, 0x13, 0x11, 0x11}},
+    {'W', 6, {0x11, 0x11, 0x11, 0x15, 0x1b, 0x11}},
+    {'X', 6, {0x11, 0x0a, 0x04, 0x04, 0x0a, 0x11}},
+    {'Z', 6, {0x1f, 0x02, 0x04, 0x08, 0x10, 0x1f}},
+    {'x', 6, {0x00, 0x11, 0x0a, 0x04, 0x0a, 0x11}},
+    {'/', 6, {0x01, 0x02, 0x04, 0x04, 0x08, 0x10}},
+    {':', 3, {0x00, 0x10, 0x00, 0x00, 0x10, 0x00}},
+    {'>', 6, {0x08, 0x0c, 0x0e, 0x0c, 0x08, 0x00}},
+    {'\'', 3, {0x10, 0x10, 0x00, 0x00, 0x00, 0x00}},
+    {'!', 3, {0x10, 0x10, 0x10, 0x10, 0x00, 0x10}},
+    {'?', 6, {0x0e, 0x11, 0x02, 0x04, 0x00, 0x04}},
+    {',', 3, {0x00, 0x00, 0x00, 0x00, 0x10, 0x08}},
+    {'\x01', 6, {0x07, 0x03, 0x0d, 0x12, 0x12, 0x0c}},
+    {'\x02', 6, {0x0e, 0x11, 0x0e, 0x04, 0x1f, 0x04}},
+};
+#define GLYPH_COUNT (sizeof(glyphs) / sizeof(glyphs[0]))
+
+static const Glyph* FindGlyph(char c)
+{
+    if (c == 3)
+        c = 'N';   // N con tilde (la tilde la pone WinText)
+    for (u32 i = 0; i < GLYPH_COUNT; ++i)
+        if (glyphs[i].ch == c)
+            return &glyphs[i];
+    return nullptr;
+}
+
+// --- Dibujo de la pastilla en un lienzo de 96x16 ----------------------------------------------------
+#define CANVAS_W 96
+#define CANVAS_H 16
+#define PILL_H 10            // borde 1 + hueco 1 + texto 6 + hueco 1 + borde 1: el texto NO toca el borde
+static void DrawText(u8 (*px)[CANVAS_W], u32 x, const char* text, u8 color)
+{
+    for (; *text; ++text)
+    {
+        const Glyph* g = FindGlyph(*text);
+        if (!g)
+        {
+            x += 3;
+            continue;
+        }
+        for (u32 y = 0; y < 6; ++y)
+            for (u32 b = 0; b < 5; ++b)
+                if (g->rows[y] & (0x10 >> b))
+                    px[y + 2][x + b] = color;
+        x += g->w;
+    }
+}
+
+static u32 TextWidth(const char* text)
+{
+    u32 w = 0;
+    for (; *text; ++text)
+    {
+        const Glyph* g = FindGlyph(*text);
+        w += g ? g->w : 3;
+    }
+    return w;
+}
+
+static void DrawPill(u8 (*px)[CANVAS_W])
+{
+    const char* label = "SELECT: ESTADO";
+    for (u32 y = 0; y < CANVAS_H; ++y)
+        for (u32 x = 0; x < CANVAS_W; ++x)
+        {
+            u8 c = COL_NONE;
+            if (x < PILL_W && y < PILL_H)
+            {
+                bool corner = (y == 0 || y == PILL_H - 1) && (x == 0 || x == PILL_W - 1);
+                if (!corner)
+                    c = (y == 0 || y == PILL_H - 1 || x == 0 || x == PILL_W - 1) ? COL_EDGE : COL_BODY;
+            }
+            px[y][x] = c;
+        }
+    DrawText(px, (PILL_W - TextWidth(label)) / 2, label, COL_TEXT);
+}
+
+// --- Reserva de OAM, teselas y paleta ----------------------------------------------------------
+static u8 panelShown = 0;       // 1 mientras hay OBJ nuestros en la OAM
+static u8 panelLit = 0;         // color actual de la paleta (0 blanco, 1 amarillo)
+static u8 panelWarm = 0;        // fotogramas seguidos con el menu listo
+static u32 panelPalSlot = 15;
+
+#define PIECES 4
+static const u8 pieceTiles[PIECES] = {4, 4, 2, 1};   // anchos en teselas: 11 = 88 px; cada pieza mide 2 teselas de alto (16 px)
+static u8 pieceOam[PIECES];
+static u16 pieceTile[PIECES];
+
+static inline u16 PanelOamRead(u32 idx, u32 k) { return *(volatile u16*)(OBJB_OAM + idx * 8 + k * 2); }
+
+static void PanelOamWrite(u32 idx, u16 a0, u16 a1, u16 a2)
+{
+    volatile u16* hw = (volatile u16*)(OBJB_OAM + idx * 8);
+    hw[0] = a0; hw[1] = a1; hw[2] = a2;
+    // Copia tambien en el buffer del gestor de OAM, por si vuelca la OAM entera
+    u32 base = *(volatile u32*)OAM_MANAGER_PTR;
+    if (base >= 0x02000000 && base < 0x02400000)
+    {
+        volatile u16* sh = (volatile u16*)(base + OAM_MANAGER_STRIDE * OAM_MANAGER_ENGINE_B + OAM_MANAGER_OAM_OFFSET + idx * 8);
+        sh[0] = a0; sh[1] = a1; sh[2] = a2;
+    }
+}
+
+// Estado de la reserva (se rellena en PanelPick)
+static u8 tileFree[OBJB_TILES];
+static u32 oamFree[PANEL_MAX_OAM];
+static u32 oamFreeCount = 0;
+
+static bool PanelPick()
+{
+    u32 dispcnt = *(volatile u32*)ENGB_DISPCNT;
+    if (dispcnt & (1u << 31)) return false;     // paletas extendidas de OBJ
+    if (!(dispcnt & 0x10)) return false;        // mapeo 1D de teselas (el icono de Mega ya lo exige)
+    if (dispcnt & (1u << 21)) return false;
+    if ((dispcnt >> 20) & 1) return false;      // teselas de 32 B por unidad (el modo que usa el juego)
+
+    static const u8 dims[3][4][2] = {
+        {{1, 1}, {2, 2}, {4, 4}, {8, 8}},
+        {{2, 1}, {4, 1}, {4, 2}, {8, 4}},
+        {{1, 2}, {1, 4}, {2, 4}, {4, 8}},
+    };
+
+    for (u32 i = 0; i < OBJB_TILES; ++i)
+        tileFree[i] = 1;
+    u32 usedPal = 0;
+    oamFreeCount = 0;
+    for (int e = 127; e >= 0; --e)
+    {
+        u16 a0 = PanelOamRead(e, 0);
+        u16 a1 = PanelOamRead(e, 1);
+        u16 a2 = PanelOamRead(e, 2);
+        // Libre = desactivada (bit 9) o aparcada fuera de la pantalla (y >= 192): no se dibuja
+        if ((a0 & 0x300) == 0x200 || ((a0 & 0x300) == 0 && (a0 & 0xff) >= 192))
+        {
+            if (e > 0 && oamFreeCount < PANEL_MAX_OAM)
+                oamFree[oamFreeCount++] = (u32)e;
+            continue;
+        }
+        bool c256 = (a0 & 0x2000) != 0;
+        if (!c256)
+            usedPal |= 1u << (a2 >> 12);
+        u32 shape = a0 >> 14;
+        u32 size = a1 >> 14;
+        if (shape > 2)
+            continue;
+        u32 tiles = dims[shape][size][0] * dims[shape][size][1] * (c256 ? 2 : 1);
+        u32 start = a2 & 0x3ff;
+        for (u32 t = 0; t < tiles && start + t < OBJB_TILES; ++t)
+            tileFree[start + t] = 0;
+    }
+    if (oamFreeCount < PIECES)
+        return false;
+
+    // Una tesela solo es libre si esta a cero (nadie la usa aunque su OBJ este aparcado)
+    for (u32 t = 0; t < OBJB_TILES; ++t)
+    {
+        if (!tileFree[t])
+            continue;
+        volatile u32* v = (volatile u32*)(OBJB_VRAM + t * 32);
+        for (u32 i = 0; i < 8; ++i)
+            if (v[i] != 0)
+            {
+                tileFree[t] = 0;
+                break;
+            }
+    }
+
+    int pal = -1;
+    for (int p = 15; p >= 0; --p)
+        if (!(usedPal & (1u << p)))
+        {
+            pal = p;
+            break;
+        }
+    if (pal < 0)
+        return false;
+    panelPalSlot = (u32)pal;
+    return true;
+}
+
+// Busca n teselas libres seguidas (de arriba abajo) y las marca como usadas; -1 si no hay
+static int AllocTiles(u32 n)
+{
+    for (int start = OBJB_TILES - (int)n; start >= 0; --start)
+    {
+        bool ok = true;
+        for (u32 k = 0; k < n; ++k)
+            if (!tileFree[start + k])
+            {
+                ok = false;
+                break;
+            }
+        if (!ok)
+            continue;
+        for (u32 k = 0; k < n; ++k)
+            tileFree[start + k] = 0;
+        return start;
+    }
+    return -1;
+}
+
+// Pone en la OAM (hardware y buffer del gestor) las piezas de la pastilla: 32x16 + 32x16 + 16x16 + 8x16
+static void PanelOamPut()
+{
+    u32 x = PANEL_X;
+    for (u32 k = 0; k < PIECES; ++k)
+    {
+        // forma/tamano por ancho en teselas: 4 = 32x16 (forma 1 ancha, tam 2), 2 = 16x16 (forma 0, tam 1),
+        // 1 = 8x16 (forma 2 alta, tam 0)
+        u32 tn = pieceTiles[k];
+        u32 shape = tn == 4 ? 1 : (tn == 2 ? 0 : 2);
+        u32 size = tn == 4 ? 2 : (tn == 2 ? 1 : 0);
+        PanelOamWrite(pieceOam[k],
+                     (u16)((PANEL_Y & 0xff) | (shape << 14)),
+                     (u16)((x & 0x1ff) | (size << 14)),
+                     (u16)((pieceTile[k] & 0x3ff) | (panelPalSlot << 12)));
+        x += tn * 8;
+    }
+}
+
+static void PanelClear()
+{
+    if (!panelShown)
+        return;
+    for (u32 k = 0; k < PIECES; ++k)
+    {
+        PanelOamWrite(pieceOam[k], 0x0200, 0, 0);
+        // Deja las teselas a cero: vuelven a estar libres para el icono de Mega y el propio juego
+        volatile u32* v = (volatile u32*)(OBJB_VRAM + pieceTile[k] * 32);
+        for (u32 w = 0; w < (u32)pieceTiles[k] * 16; ++w)
+            v[w] = 0;
+    }
+    panelShown = 0;
+}
+
+// Escribe en VRAM una pieza de tn teselas de ancho y 2 de alto desde la columna col (en teselas) del lienzo
+// (mapeo 1D: las teselas de la pieza van en filas, la segunda fila empieza tn teselas despues)
+static void WriteTiles(u32 tile, const u8 (*px)[CANVAS_W], u32 col, u32 tn)
+{
+    for (u32 r = 0; r < 2; ++r)
+        for (u32 t = 0; t < tn; ++t)
+        {
+            volatile u32* dst = (volatile u32*)(OBJB_VRAM + (tile + r * tn + t) * 32);
+            for (u32 y = 0; y < 8; ++y)
+            {
+                u32 word = 0;
+                for (u32 x = 0; x < 8; ++x)
+                    word |= (u32)(px[r * 8 + y][(col + t) * 8 + x] & 0xf) << (x * 4);
+                dst[y] = word;
+            }
+        }
+}
+
+// Paleta de la pastilla; solo escribe lo que difiere (al aparecer y cuando el estado cambia de verdad)
+static void PanelSetPal(bool lit)
+{
+    u16 c = lit ? COL_LIT_RGB : COL_NORMAL_RGB;
+    u16 pal[4] = {0x0000, COL_BODY_RGB, c, c};
+    volatile u16* p = (volatile u16*)(OBJB_PAL + panelPalSlot * 32);
+    for (u32 i = 0; i < 4; ++i)
+        if (p[i] != pal[i])
+            p[i] = pal[i];
+    panelLit = lit ? 1 : 0;
+}
+
+static void PanelBuild(bool lit)
+{
+    if (!PanelPick())
+        return;
+    int tile[PIECES];
+    for (u32 k = 0; k < PIECES; ++k)
+    {
+        tile[k] = AllocTiles(pieceTiles[k] * 2u);
+        if (tile[k] < 0)
+            return;   // no cabe: no se enseña
+    }
+    PanelSetPal(lit);
+
+    u8 px[CANVAS_H][CANVAS_W];
+    DrawPill(px);
+    u32 col = 0;
+    for (u32 k = 0; k < PIECES; ++k)
+    {
+        pieceOam[k] = (u8)oamFree[k];
+        pieceTile[k] = (u16)tile[k];
+        WriteTiles((u32)tile[k], px, col, pieceTiles[k]);
+        col += pieceTiles[k];
+    }
+    panelShown = 1;
+}
+
+// Algun nivel de estadistica distinto de cero en algun Pokemon del campo (definida mas abajo, usa la lista de la ventana)
+static bool LevelsChanged(BtlvCore* core);
+
+static void PanelUpdate(BtlvCore* core)
+{
+    if (!core->activeMon)
+    {
+        PanelClear();
+        return;
+    }
+    bool lit = LevelsChanged(core);
+    if (!panelShown)
+        PanelBuild(lit);       // una sola vez al aparecer
+    else
+        PanelSetPal(lit);      // solo la paleta, y solo si el color cambia
+    // El gestor de OAM del juego vacia su buffer (y con el la OAM) cada fotograma: lo que se escribio
+    // una vez desaparece (savestate de la h7). Hay que volver a poner las entradas en cada llamada,
+    // como el icono de Mega.
+    if (panelShown)
+        PanelOamPut();
+}
+
+// =================================================================================================
+// VENTANA DE ESTADO (SELECT en el menu principal)
+//
+// Se pinta en BG3 del motor B (pantalla tactil): modo 0, BG3 de 4 bpp a 256x192 con teselas unicas
+// (una por celda, sin buffer en RAM: se escribe directo en VRAM con medias palabras) en zonas de la VRAM
+// del banco C que estan a cero (se comprueba al abrir; si no lo estan, no se abre). Mientras esta abierta:
+//   - BG2 baja su prioridad (el BG3 de prioridad 0 queda por encima de BG0-2, que siguen activos: las filas 0-1
+//     de teselas del BG3 son transparentes y dejan ver el reloj), los OBJ y las ventanas del motor se apagan;
+//   - el menu de debajo no recibe nada: no se llama a la consulta original (ni botones ni tactil);
+//   - cada fotograma se reponen DISPCNT, BG2CNT, BG3CNT y la paleta 14 por si el juego los reescribe.
+// Al cerrar se restauran los registros y la paleta guardados, y las teselas y el mapa vuelven a cero.
+// No toca PartyPkm (solo lee). Textos: se leen de a/0/0/2 con romfs (bancos 90 especie, 374 habilidad,
+// 64 objeto, 398 tipo), se pasan a mayusculas sin tilde y se dibujan con la fuente propia.
+// =================================================================================================
+#define WIN_BGVRAM 0x06200000
+#define WIN_TILE_OFF 0x14000          // base de teselas 5 (BGCNT bits 2-5)
+#define WIN_MAP_OFF 0x5000            // mapa 32x32 en el bloque 10 (BGCNT bits 8-12)
+#define WIN_CELLS (22 * 32)           // filas de teselas 2..23 (y 16-191); las filas 0-1 (reloj) quedan transparentes
+#define WIN_BG3CNT_VALUE ((5 << 2) | (10 << 8))
+#define ENGB_BG2CNT 0x0400100C
+#define ENGB_BG3CNT 0x0400100E
+#define ENGB_BG3HOFS 0x0400101C
+#define ENGB_BG3VOFS 0x0400101E
+#define ENGB_BGPAL 0x05000400
+#define WIN_PALNUM 14
+#define WIN_MAX_MONS 8
+
+#define W_BODY 1
+#define W_WHITE 2
+#define W_DIM 3
+#define W_UP 4
+#define W_DOWN 5
+#define W_GREY 6
+#define W_ROW 7
+#define W_ACCENT 8
+#define W_HEAD 9
+#define W_PILL1 10
+#define W_PILL2 11
+#define W_STATUS 12
+#define W_HP 13
+#define W_WARN 14
+#define W_DARK 15
+
+static u8 winOpen = 0;
+static u8 winSel = 0;
+static u8 winCount = 0;
+static u8 winOwnFlag[WIN_MAX_MONS];
+static BattleMon* winMons[WIN_MAX_MONS];
+static u32 winSavedDispcnt;
+static u16 winSavedBg2cnt;
+static u16 winSavedBg3cnt;
+static u16 winSavedHofs;
+static u16 winSavedVofs;
+static u16 winSavedPal[16];
+static u16 winPal[16];
+
+static u16 WinScale(u16 c, u32 pct)
+{
+    u32 r = (c & 31) * pct / 100, g = ((c >> 5) & 31) * pct / 100, b = ((c >> 10) & 31) * pct / 100;
+    return (u16)(r | (g << 5) | (b << 10));
+}
+
+// Colores de tipo en RGB555 (indice = id de tipo del juego 0-17) y si el texto va oscuro
+static const u16 winTypeCol[18] = {
+    0x3e95, 0x14b8, 0x7a35, 0x50f4, 0x32fc, 0x1a96, 0x0ef4, 0x494e, 0x66d6, 0x1a1d, 0x7a4c, 0x270f, 0x175e, 0x415f, 0x6b72, 0x7ccd, 0x214e, 0x561a};
+
+static inline u32 WinTileIdx(u32 cell)
+{
+    u32 t = cell + 1;       // la tesela 0 queda en blanco (filas del reloj)
+    if (t >= 512)
+        t += 16;            // 0x18000-0x181ff (16 teselas) las usa BG2
+    return t;
+}
+
+static inline volatile u16* WinHalf(u32 x, u32 y)
+{
+    u32 cell = ((y >> 3) - 2) * 32 + (x >> 3);
+    return (volatile u16*)(WIN_BGVRAM + WIN_TILE_OFF + WinTileIdx(cell) * 32 + (y & 7) * 4 + ((x & 7) >> 2) * 2);
+}
+
+static void WinPix(int x, int y, u8 c)
+{
+    if (x < 0 || x > 255 || y < 16 || y > 191)
+        return;
+    volatile u16* h = WinHalf((u32)x, (u32)y);
+    u32 sh = ((u32)x & 3) * 4;
+    *h = (u16)((*h & ~(0xf << sh)) | ((u32)c << sh));
+}
+
+static void WinFill(int x0, int y0, int w, int h, u8 c)
+{
+    int x1 = x0 + w, y1 = y0 + h;
+    if (x0 < 0) x0 = 0;
+    if (x1 > 256) x1 = 256;
+    if (y0 < 16) y0 = 16;
+    if (y1 > 192) y1 = 192;
+    u16 quad = (u16)((u32)c * 0x1111);
+    for (int y = y0; y < y1; ++y)
+    {
+        int x = x0;
+        while (x < x1)
+        {
+            if (!(x & 3) && x + 4 <= x1)
+            {
+                *WinHalf((u32)x, (u32)y) = quad;
+                x += 4;
+            }
+            else
+            {
+                WinPix(x, y, c);
+                ++x;
+            }
+        }
+    }
+}
+
+static int WinText(int x, int y, const char* s, u8 col)
+{
+    for (; *s; ++s)
+    {
+        const Glyph* g = FindGlyph(*s);
+        if (!g)
+        {
+            x += 3;
+            continue;
+        }
+        for (int r = 0; r < 6; ++r)
+            for (int b = 0; b < 5; ++b)
+                if (g->rows[r] & (0x10 >> b))
+                    WinPix(x + b, y + r, col);
+        if (*s == 3)
+        {
+            WinPix(x + 1, y - 2, col); WinPix(x + 2, y - 2, col);
+            WinPix(x, y - 1, col); WinPix(x + 3, y - 1, col);
+        }
+        x += g->w;
+    }
+    return x;
+}
+
+static char* WinUtoa(u32 v, char* out)
+{
+    char tmp[11];
+    u32 n = 0;
+    do
+    {
+        tmp[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v && n < 10);
+    while (n)
+        *out++ = tmp[--n];
+    *out = 0;
+    return out;
+}
+
+// --- Lectura de textos de a/0/0/2 -----------------------------------------------------------------
+// Caracter del juego -> ASCII de la fuente (mayusculas, sin tildes). \x01 = macho, \x02 = hembra.
+static char WinNormChar(u16 c)
+{
+    if (c >= 'a' && c <= 'z') return (char)(c - 32);
+    if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return (char)c;
+    switch (c)
+    {
+    case ' ': case '.': case '-': case ':': case '!': case '?': case ',': case '/': return (char)c;
+    case 0x2019: case 0x2018: case 0x27: return '\'';
+    case 0x2015: case 0x2013: return '-';
+    case 0x246d: return '\x01';
+    case 0x246e: return '\x02';
+    case 0xd1: case 0xf1: return '\x03';   // N con tilde
+    }
+    if ((c >= 0xc0 && c <= 0xc5) || (c >= 0xe0 && c <= 0xe5)) return 'A';
+    if (c == 0xc7 || c == 0xe7) return 'C';
+    if ((c >= 0xc8 && c <= 0xcb) || (c >= 0xe8 && c <= 0xeb)) return 'E';
+    if ((c >= 0xcc && c <= 0xcf) || (c >= 0xec && c <= 0xef)) return 'I';
+    if ((c >= 0xd2 && c <= 0xd6) || (c >= 0xf2 && c <= 0xf6)) return 'O';
+    if ((c >= 0xd9 && c <= 0xdc) || (c >= 0xf9 && c <= 0xfc)) return 'U';
+    if (c == 0xdd || c == 0xfd || c == 0xff) return 'Y';
+    return ' ';
+}
+
+static b32 WinReadAt(FSFile* f, u32 off, void* buf, u32 n)
+{
+    return romfs_fseek(f, (int)off, IO_SEEK_SET) && romfs_fread(f, buf, n) == n;
+}
+
+// Lee la linea id del fichero bank del NARC de textos. El texto sale normalizado en out (max-1 caracteres).
+static void WinLoadText(FSFile* f, b32 isOpen, u32 bank, u32 id, char* out, u32 max)
+{
+    out[0] = 0;
+    if (!isOpen)
+        return;
+    u16 count;
+    u32 ent[2], fntLen, hdr[2], line[2];
+    if (!WinReadAt(f, 0x18, &count, 2) || bank >= count)
+        return;
+    if (!WinReadAt(f, 0x1c + bank * 8, ent, 8))
+        return;
+    u32 fntb = 0x1c + (u32)count * 8;
+    if (!WinReadAt(f, fntb + 4, &fntLen, 4))
+        return;
+    u32 file = fntb + fntLen + 8 + ent[0];             // inicio del fichero dentro del NARC
+    u16 lines;
+    if (!WinReadAt(f, file + 2, &lines, 2) || id >= lines)
+        return;
+    if (!WinReadAt(f, file + 0xc, hdr, 4))
+        return;
+    u32 block = file + hdr[0];                         // el bloque empieza en su propio offset
+    if (!WinReadAt(f, block + 4 + id * 8, line, 8))
+        return;
+    u32 chars = line[1] & 0xffff;
+    if (chars > 40)
+        chars = 40;
+    u16 raw[40];
+    if (!WinReadAt(f, block + line[0], raw, chars * 2))
+        return;
+    u32 key = (0x7c89 + 0x2983 * id) & 0xffff;
+    u32 n = 0;
+    for (u32 i = 0; i < chars && n + 1 < max; ++i)
+    {
+        u32 c = raw[i] ^ key;
+        key = ((key << 3) | (key >> 13)) & 0xffff;
+        if (c == 0xffff)
+            break;
+        if (c < 0x20 || c >= 0xe000)
+            continue;
+        out[n++] = WinNormChar((u16)c);
+    }
+    out[n] = 0;
+}
+
+// --- Contenido ----------------------------------------------------------------------------------
+static const char* WinStatusName(u32 cond)
+{
+    switch (cond)
+    {
+    case CONDITION_PARALYSIS: return "PARALIZADO";
+    case CONDITION_SLEEP: return "DORMIDO";
+    case CONDITION_FREEZE: return "CONGELADO";
+    case CONDITION_BURN: return "QUEMADO";
+    case CONDITION_POISON: return "ENVENENADO";
+    }
+    return nullptr;
+}
+
+static const char* const winStatNames[7] = {"ATQ", "DEF", "A.ESP", "D.ESP", "VEL", "PREC", "EVA"};
+
+// Multiplicador de una etapa en decimas: niveles 2/2..8/2 y 2/8; precision y evasion 3/3..9/3
+static u32 WinMultTenths(int level, bool acc)
+{
+    u32 num, den;
+    u32 base = acc ? 3 : 2;
+    if (level >= 0) { num = base + (u32)level; den = base; }
+    else { num = base; den = base + (u32)(-level); }
+    return (num * 100 / den + 5) / 10;
+}
+
+static void WinTri(int x, int y, bool up, u8 col)
+{
+    static const u8 upRows[3] = {0x04, 0x0e, 0x1f};
+    for (int r = 0; r < 3; ++r)
+    {
+        u8 bits = up ? upRows[r] : upRows[2 - r];
+        for (int b = 0; b < 5; ++b)
+            if (bits & (0x10 >> b))
+                WinPix(x + b, y + r, col);
+    }
+}
+
+static void WinPill(int x, int y, int w, u8 body, const char* label, u8 ink)
+{
+    WinFill(x, y, w, 8, body);
+    WinPix(x, y, W_BODY); WinPix(x + w - 1, y, W_BODY);
+    WinPix(x, y + 7, W_BODY); WinPix(x + w - 1, y + 7, W_BODY);
+    WinText(x + (w - (int)TextWidth(label) + 1) / 2, y + 1, label, ink);
+}
+
+static void WinSetPal(bool own, u32 typeA, u32 typeB, u32 hpPct)
+{
+    u16 accent = own ? 0x7f90 : 0x31df;
+    winPal[0] = 0;
+    winPal[W_BODY] = 0x1863;
+    winPal[W_WHITE] = 0x7fff;
+    winPal[W_DIM] = 0x5a52;
+    winPal[W_UP] = 0x2bea;
+    winPal[W_DOWN] = 0x7f4c;
+    winPal[W_GREY] = 0x3128;
+    winPal[W_ROW] = 0x1463;
+    winPal[W_ACCENT] = accent;
+    winPal[W_HEAD] = WinScale(accent, 45);
+    winPal[W_PILL1] = typeA < 18 ? winTypeCol[typeA] : 0x3def;
+    winPal[W_PILL2] = typeB < 18 ? winTypeCol[typeB] : 0x3def;
+    winPal[W_STATUS] = 0x0d1a;
+    winPal[W_HP] = hpPct > 50 ? 0x2bea : (hpPct > 20 ? 0x175f : 0x191e);
+    winPal[W_WARN] = 0x175f;
+    winPal[W_DARK] = 0x0c42;
+}
+
+static u8 WinInk(u16 c)
+{
+    // texto oscuro sobre colores claros (suma de canales alta)
+    u32 lum = 2 * (c & 31) + 5 * ((c >> 5) & 31) + ((c >> 10) & 31);
+    return lum >= 175 ? W_DARK : W_WHITE;
+}
+
+static void WinPutPal()
+{
+    volatile u16* p = (volatile u16*)(ENGB_BGPAL + WIN_PALNUM * 32);
+    for (u32 i = 0; i < 16; ++i)
+        if (p[i] != winPal[i])
+            p[i] = winPal[i];
+}
+
+// --- Linea EFECTO: estado de la habilidad del Pokemon mostrado (streamers-serie-2#31) ---------------------
+// Lee flags de campo por slot (g_BattleField, solo lectura) y el `work` del BattleEventItem de la habilidad del
+// Pokemon (busca el item con BattleEvent_SeekItem / GetNextItem, solo lectura). No cambia ninguna estructura.
+extern "C" BattleEventItem* BattleEvent_SeekItem(u32 factorType, u32 dependID);
+extern "C" BattleEventItem* BattleEvent_GetNextItem(BattleEventItem* item);
+extern "C" u8 CanMegaEvolve(BattleMon* battleMon);
+
+static BattleEventItem* WinAbilItem(u32 slot, u32 abil)
+{
+    for (BattleEventItem* it = BattleEvent_SeekItem(EVENTITEM_ABILITY, slot); it; it = BattleEvent_GetNextItem(it))
+        if (it->subID == abil)
+            return it;
+    return nullptr;
+}
+
+static char* WinCat(char* d, const char* s)
+{
+    while (*s)
+        *d++ = *s++;
+    *d = 0;
+    return d;
+}
+
+// Rellena out con el texto de la linea y devuelve el color (0 = sin linea). Rival: solo estados ya publicos
+// (los que el juego ya ha ensenado con cartel, mensaje o animacion); nunca "intacto/disponible/sin presa".
+// sin tablas de saltos: el switch generaria __gnu_thumb1_case_*, que RPMTool no resuelve (valdria 0)
+__attribute__((optimize("no-jump-tables"))) static u8 WinEffectLine(BattleMon* mon, bool own, FSFile* f, b32 isOpen, char* out)
+{
+    out[0] = 0;
+    if (!g_BattleField)
+        return 0;
+    u32 slot = BattleMon_GetID(mon);
+    u32 ab = mon->currentAbility ? mon->currentAbility : mon->ability;
+    BattleEventItem* it = WinAbilItem(slot, ab);
+    u32 w0 = it ? it->work[0] : 0;
+    u32 half = mon->maxHP / 2;
+    if (half == 0)
+        half = 1;
+
+    // Anfitrion de Comandar: no tiene por que llevar la habilidad (Dondozo)
+    if (BattleField_IsDondozoPaired(slot))
+    {
+        for (u32 i = 0; i < winCount; ++i)
+        {
+            u32 s2 = BattleMon_GetID(winMons[i]);
+            if (s2 == slot)
+                continue;
+            u32 a2 = winMons[i]->currentAbility ? winMons[i]->currentAbility : winMons[i]->ability;
+            BattleEventItem* c = a2 == ABIL_COMMANDER ? WinAbilItem(s2, a2) : nullptr;
+            if (c && c->work[1] > 0 && c->work[0] == slot)
+            {
+                char nm[24];
+                WinLoadText(f, isOpen, 90, winMons[i]->species, nm, sizeof(nm));
+                WinCat(WinCat(out, "LLEVA A "), nm);
+                return W_UP;
+            }
+        }
+    }
+    bool mega = false;
+    if (ab == ABIL_SCHOOLING || ab == ABIL_ZERO_TO_HERO)
+    {
+        u8 m = CanMegaEvolve(mon);
+        mega = m && m == mon->form;
+    }
+    switch (ab)
+    {
+    case ABIL_DISGUISE:
+    {
+        bool broken = BattleField_CheckSupersweetSyrupFlag(slot) != 0;
+        if (!broken && !own) return 0;
+        WinCat(out, broken ? "DISFRAZ ROTO" : "DISFRAZ INTACTO");
+        return broken ? W_DIM : W_UP;
+    }
+    case ABIL_ICE_FACE:
+    {
+        bool broken = BattleField_CheckParadoxAbilityFlag(slot) != 0;
+        if (!broken && !own) return 0;
+        WinCat(out, broken ? "CARA DE HIELO ROTA" : "CARA DE HIELO INTACTA");
+        return broken ? W_DIM : W_UP;
+    }
+    case ABIL_SHIELDS_DOWN:
+    {
+        bool fallen = it && it->work[0] != 0;
+        if (own)
+            fallen = fallen || mon->currentHP <= half;
+        else if (!fallen)
+            return 0;
+        WinCat(out, fallen ? "ESCUDO CAIDO" : "ESCUDO ACTIVO: INMUNE A ESTADOS");
+        return fallen ? W_DIM : W_UP;
+    }
+    case ABIL_POWER_CONSTRUCT:
+    {
+        bool used = BattleField_CheckIntrepidSwordFlag(slot) != 0;
+        if (!used && !own) return 0;
+        WinCat(out, used ? "CURA GASTADA" : "CURA DISPONIBLE");
+        return used ? W_DIM : W_UP;
+    }
+    case ABIL_BATTLE_BOND:
+    {
+        bool used = BattleField_CheckBattleBondFlag(slot) != 0;
+        if (!used && !own) return 0;
+        WinCat(out, used ? "YA USADO" : "DISPONIBLE");
+        return used ? W_DIM : W_UP;
+    }
+    case ABIL_EMBODY_ASPECT_TEAL:
+    case ABIL_EMBODY_ASPECT_HEARTHFLAME:
+    case ABIL_EMBODY_ASPECT_WELLSPRING:
+    case ABIL_EMBODY_ASPECT_CORNERSTONE:
+    {
+        bool used = BattleField_CheckEmbodyAspectFlag(slot) != 0;
+        if (!used && !own) return 0;
+        WinCat(out, used ? "YA USADO" : "DISPONIBLE");
+        return used ? W_DIM : W_UP;
+    }
+    case ABIL_SCHOOLING:
+        if (mega)
+        {
+            if (!own) return 0;
+            WinCat(out, "SIN EFECTO: MEGA");
+            return W_DIM;
+        }
+        if (!it || (!own && !w0)) return 0;
+        WinCat(out, w0 ? "BANCO FORMADO" : "BANCO DESHECHO");
+        return w0 ? W_UP : W_DIM;
+    case ABIL_ZERO_TO_HERO:
+    {
+        if (mega)
+        {
+            if (!own) return 0;
+            WinCat(out, "SIN EFECTO: MEGA");
+            return W_DIM;
+        }
+        bool active = it && w0 != 0;
+        if (!active && !own) return 0;
+        WinCat(out, active ? "HEROE ACTIVO" : "AUN NO SE HA RETIRADO");
+        return active ? W_UP : W_WHITE;
+    }
+    case ABIL_STANCE_CHANGE:
+        if (!it) return 0;
+        if (it->work[4] == 2) { WinCat(out, "FORMA FILO"); return W_UP; }
+        if (it->work[4] == 1 && own) { WinCat(out, "FORMA ESCUDO"); return W_UP; }
+        return 0;
+    case ABIL_COMMANDER:
+        if (it && it->work[1] > 0 && it->work[0] < 24)
+        {
+            BattleMon* host = nullptr;
+            for (u32 i = 0; i < winCount; ++i)
+                if (BattleMon_GetID(winMons[i]) == it->work[0])
+                    host = winMons[i];
+            char nm[24];
+            nm[0] = 0;
+            if (host)
+                WinLoadText(f, isOpen, 90, host->species, nm, sizeof(nm));
+            WinCat(WinCat(out, "DENTRO DE "), nm);
+            return W_UP;
+        }
+        return 0;
+    case ABIL_HUNGER_SWITCH:
+        if (!own || !it) return 0;
+        WinCat(out, w0 ? "RUEDA AURAL: SINIESTRO" : "RUEDA AURAL: ELECTRICO");
+        return W_UP;
+    case ABIL_GULP_MISSILE:
+        if (!own || !it) return 0;
+        WinCat(out, w0 == 0 ? "SIN PRESA" : (w0 == 1 ? "PRESA: BAJA DEFENSA" : "PRESA: PARALIZA"));
+        return w0 == 0 ? W_DIM : W_UP;
+    }
+    return 0;
+}
+
+static void WinDrawPage()
+{
+    BattleMon* mon = winMons[winSel];
+    bool own = winOwnFlag[winSel] != 0;
+    PartyPkm* src = BattleMon_GetSrcData(mon);
+
+    char name[24], abil[28], item[28], tn0[16], tn1[16];
+    FSFile f;
+    finit(&f);
+    b32 isOpen = romfs_fopen(&f, "a/0/0/2");
+    WinLoadText(&f, isOpen, 90, mon->species, name, sizeof(name));
+    u32 t0 = mon->type[0], t1 = mon->type[1];
+    if (t1 == t0)
+        t1 = 0xff;
+    WinLoadText(&f, isOpen, 398, t0, tn0, sizeof(tn0));
+    tn1[0] = 0;
+    if (t1 < 18)
+        WinLoadText(&f, isOpen, 398, t1, tn1, sizeof(tn1));
+    abil[0] = 0;
+    item[0] = 0;
+    if (own)
+    {
+        u32 ab = mon->currentAbility ? mon->currentAbility : mon->ability;
+        if (ab)
+            WinLoadText(&f, isOpen, 374, ab, abil, sizeof(abil));
+        if (mon->heldItem)
+            WinLoadText(&f, isOpen, 64, mon->heldItem, item, sizeof(item));
+    }
+    char eff[48];
+    u8 effCol = WinEffectLine(mon, own, &f, isOpen, eff);
+    if (isOpen)
+        romfs_fclose(&f);
+    if (!name[0])
+        WinUtoa(mon->species, name);   // sin texto: el numero de especie
+    if (!tn0[0])
+        WinUtoa(t0, tn0);
+
+    u32 hpPct = mon->maxHP ? (u32)mon->currentHP * 100 / mon->maxHP : 0;
+    WinSetPal(own, t0, t1, hpPct);
+    WinPutPal();
+
+    // Fondo y marco
+    WinFill(0, 16, 256, 176, W_DARK);
+    WinFill(6, 17, 244, 172, W_ACCENT);
+    WinFill(7, 18, 242, 170, W_BODY);
+    WinFill(7, 18, 242, 11, W_HEAD);
+
+    // Cabecera: nombre, nivel y a quien pertenece
+    int x = WinText(12, 21, name, W_WHITE);
+    char buf[16];
+    buf[0] = 'N'; buf[1] = 'V';
+    WinUtoa(mon->level, buf + 2);
+    WinText(x + 6, 21, buf, W_DIM);
+    const char* side = own ? (winSel == 0 ? "TUYO" : "ALIADO") : "RIVAL";
+    WinText(244 - (int)TextWidth(side), 21, side, W_ACCENT);
+
+    // PS: barra (y numero solo en los propios)
+    WinText(12, 33, "PS", W_WHITE);
+    WinFill(28, 33, 100, 6, W_GREY);
+    int fill = mon->maxHP ? (int)((u32)mon->currentHP * 100 / mon->maxHP) : 0;
+    if (mon->currentHP && fill == 0)
+        fill = 1;
+    WinFill(28, 33, fill, 6, W_HP);
+
+    // Tipos actuales
+    int ty = 43;
+    int tx = 12;
+    if (!own)
+    {
+        WinText(12, 44, "TIPOS", W_DIM);
+        tx = 44;
+    }
+    int w0 = (int)TextWidth(tn0) + 8;
+    WinPill(tx, ty, w0, W_PILL1, tn0, WinInk(winPal[W_PILL1]));
+    tx += w0 + 4;
+    if (tn1[0])
+    {
+        int w1 = (int)TextWidth(tn1) + 8;
+        WinPill(tx, ty, w1, W_PILL2, tn1, WinInk(winPal[W_PILL2]));
+        tx += w1 + 4;
+    }
+
+    // Estadisticas: valor real (propios) con la de la ficha si cambia; marcas y multiplicador
+    const StatStageParam* st = &mon->statStageParam;
+    const u8 stages[7] = {st->AttackStage, st->DefenseStage, st->SpAttackStage, st->SpDefenseStage,
+                          st->SpeedStage,  st->AccuracyStage, st->EvasionStage};
+    u32 real[5] = {mon->attack, mon->defense, mon->specialAttack, mon->specialDefense, mon->speed};
+    u32 fic[5] = {real[0], real[1], real[2], real[3], real[4]};
+    if (src)
+    {
+        fic[0] = PokeParty_GetParam(src, PF_ATK, nullptr);
+        fic[1] = PokeParty_GetParam(src, PF_DEF, nullptr);
+        fic[2] = PokeParty_GetParam(src, PF_SPA, nullptr);
+        fic[3] = PokeParty_GetParam(src, PF_SPD, nullptr);
+        fic[4] = PokeParty_GetParam(src, PF_SPE, nullptr);
+    }
+
+    if (own)
+    {
+        char num[16];
+        char* e = WinUtoa(mon->currentHP, num);
+        *e++ = '/';
+        WinUtoa(mon->maxHP, e);
+        WinText(134, 33, num, W_WHITE);
+        WinText(tx + 4, 44, "TIPOS ACTUALES", W_DIM);
+        WinText(12, 54, "HABILIDAD", W_DIM);
+        WinText(72, 54, abil[0] ? abil : "-", W_WHITE);
+        WinText(12, 63, "OBJETO", W_DIM);
+        WinText(72, 63, item[0] ? item : "-", W_WHITE);
+    }
+    else
+    {
+        // estado alterado y aviso de tipos cambiados (comparados con la ficha)
+        const char* sn = WinStatusName(BattleMon_GetStatus(mon));
+        if (sn)
+        {
+            WinText(134, 33, "ESTADO", W_DIM);
+            WinPill(176, 32, (int)TextWidth(sn) + 8, W_STATUS, sn, W_WHITE);
+        }
+        if (src)
+        {
+            u32 a0 = PokeParty_GetParam(src, PF_Type1, nullptr);
+            u32 a1 = PokeParty_GetParam(src, PF_Type2, nullptr);
+            u32 b0 = mon->type[0], b1 = mon->type[1];
+            if (a1 == a0) a1 = 0xff;
+            if (b1 == b0) b1 = 0xff;
+            bool same = (a0 == b0 && a1 == b1) || (a0 == b1 && a1 == b0);
+            if (!same)
+                WinText(tx + 4, 44, "CAMBIADO", W_WARN);
+        }
+        WinText(12, 56, "HABILIDAD Y OBJETO: OCULTOS", W_GREY);
+    }
+
+    for (int i = 0; i < 7; ++i)
+    {
+        int y = 74 + i * 10;
+        int level = (int)stages[i] - 6;
+        if (level > 6) level = 6;
+        if (level < -6) level = -6;
+        WinFill(14, y, 228, 9, W_ROW);
+        WinText(18, y + 1, winStatNames[i], W_WHITE);
+        if (own && i < 5)
+        {
+            char num[8];
+            WinUtoa(real[i], num);
+            if (fic[i] != real[i])
+            {
+                char old[8];
+                WinUtoa(fic[i], old);
+                int vx = WinText(62, y + 1, old, W_DIM);
+                vx = WinText(vx + 1, y + 1, ">", W_WHITE);
+                WinText(vx + 1, y + 1, num, real[i] > fic[i] ? W_UP : W_DOWN);
+            }
+            else
+                WinText(62, y + 1, num, W_WHITE);
+        }
+        for (int k = 0; k < 6; ++k)
+        {
+            bool on = k < (level < 0 ? -level : level);
+            u8 col = on ? (level > 0 ? W_UP : W_DOWN) : W_GREY;
+            WinTri(118 + k * 8, y + 3, level >= 0, col);
+        }
+        char mult[8];
+        u32 m = WinMultTenths(level, i >= 5);
+        char* e = WinUtoa(m / 10, mult + 1);
+        mult[0] = 'x';
+        *e++ = '.';
+        *e++ = (char)('0' + m % 10);
+        *e = 0;
+        WinText(242 - (int)TextWidth(mult), y + 1, mult, level > 0 ? W_UP : (level < 0 ? W_DOWN : W_DIM));
+    }
+
+    if (effCol && eff[0])
+    {
+        WinText(12, 154, "EFECTO", W_DIM);
+        WinText(56, 154, eff, effCol);
+    }
+
+    WinText(12, 176, "SELECT: CERRAR", W_DIM);
+    if (winCount > 1)
+        WinText(170, 176, "L R: CAMBIAR", W_DIM);
+}
+
+static void WinWriteMap(b32 show)
+{
+    volatile u16* map = (volatile u16*)(WIN_BGVRAM + WIN_MAP_OFF);
+    for (u32 cy = 0; cy < 24; ++cy)
+        for (u32 cx = 0; cx < 32; ++cx)
+        {
+            u16 e = 0;
+            if (show && cy >= 2)
+                e = (u16)(WinTileIdx((cy - 2) * 32 + cx) | (WIN_PALNUM << 12));
+            map[cy * 32 + cx] = e;
+        }
+}
+
+// Fuerza los registros que necesita la ventana (el juego puede reescribirlos)
+static void WinAssertRegs()
+{
+    volatile u32* disp = (volatile u32*)ENGB_DISPCNT;
+    u32 want = (winSavedDispcnt & ~(0x7u | 0x1000u | 0xe000u)) | 0x0800u;   // modo 0, OBJ y ventanas fuera, BG3 dentro
+    if (*disp != want)
+        *disp = want;
+    volatile u16* b2 = (volatile u16*)ENGB_BG2CNT;
+    u16 w2 = (u16)((winSavedBg2cnt & ~3) | 1);
+    if (*b2 != w2)
+        *b2 = w2;
+    volatile u16* b3 = (volatile u16*)ENGB_BG3CNT;
+    if (*b3 != WIN_BG3CNT_VALUE)
+        *b3 = WIN_BG3CNT_VALUE;
+    *(volatile u16*)ENGB_BG3HOFS = 0;
+    *(volatile u16*)ENGB_BG3VOFS = 0;
+    WinPutPal();
+}
+
+static b32 WinRangeZero(u32 off, u32 bytes)
+{
+    volatile u32* v = (volatile u32*)(WIN_BGVRAM + off);
+    for (u32 i = 0; i < bytes / 4; ++i)
+        if (v[i] != 0)
+            return 0;
+    return 1;
+}
+
+static void WinBuildList(BtlvCore* core)
+{
+    winCount = 0;
+    BattleMon* own = core->activeMon;
+    winMons[winCount] = own;
+    winOwnFlag[winCount++] = 1;
+    u32 ownId = BattleMon_GetID(own);
+    // primero los aliados, luego los rivales; solo los que estan en el campo
+    for (u32 pass = 0; pass < 2; ++pass)
+        for (u32 id = 0; id < 24 && winCount < WIN_MAX_MONS; ++id)
+        {
+            BattleMon* m = core->pokeCon->activeBattleMon[id];
+            if (!m || m == own)
+                continue;
+            bool ally = MainModule_IsAllyMonID(ownId, id) != 0;
+            if (ally != (pass == 0))
+                continue;
+            if (MainModule_PokeIDToPokePos(core->mainModule, core->pokeCon, id) >= 6)
+                continue;
+            winMons[winCount] = m;
+            winOwnFlag[winCount++] = ally ? 1 : 0;
+        }
+}
+
+// Algun Pokemon del campo con algun nivel de estadistica distinto de cero (solo lee los BattleMon; sin
+// comparar con la ficha: eso se ve dentro de la ventana).
+static bool LevelsChanged(BtlvCore* core)
+{
+    if (!core->activeMon || !core->pokeCon || !core->mainModule)
+        return false;
+    WinBuildList(core);
+    for (u32 i = 0; i < winCount; ++i)
+    {
+        const StatStageParam* st = &winMons[i]->statStageParam;
+        if (st->AttackStage != 6 || st->DefenseStage != 6 || st->SpAttackStage != 6 || st->SpDefenseStage != 6 ||
+            st->SpeedStage != 6 || st->AccuracyStage != 6 || st->EvasionStage != 6)
+            return true;
+    }
+    return false;
+}
+
+static void WinOpen(BtlvCore* core)
+{
+    if (!core->activeMon || !core->pokeCon || !core->mainModule)
+        return;
+    u32 dispcnt = *(volatile u32*)ENGB_DISPCNT;
+    if (dispcnt & (1u << 30))
+        return;                       // paletas extendidas de BG: no es el modo que usa el juego
+    if (!WinRangeZero(WIN_TILE_OFF, 512 * 32) || !WinRangeZero(WIN_TILE_OFF + 528 * 32, 193 * 32) ||
+        !WinRangeZero(WIN_MAP_OFF, 24 * 32 * 2))
+        return;                       // la VRAM necesaria no esta libre: no se abre
+    WinBuildList(core);
+    PanelClear();                     // fuera el aviso mientras dure
+    panelWarm = 0;
+    winSavedDispcnt = dispcnt;
+    winSavedBg2cnt = *(volatile u16*)ENGB_BG2CNT;
+    winSavedBg3cnt = *(volatile u16*)ENGB_BG3CNT;
+    winSavedHofs = *(volatile u16*)ENGB_BG3HOFS;
+    winSavedVofs = *(volatile u16*)ENGB_BG3VOFS;
+    volatile u16* p = (volatile u16*)(ENGB_BGPAL + WIN_PALNUM * 32);
+    for (u32 i = 0; i < 16; ++i)
+        winSavedPal[i] = p[i];
+    winSel = 0;
+    winOpen = 1;
+    WinDrawPage();
+    WinWriteMap(1);
+    WinAssertRegs();
+}
+
+static void WinClose()
+{
+    if (!winOpen)
+        return;
+    winOpen = 0;
+    // 1) fuera del BG3 (registros como estaban), 2) teselas y mapa a cero, 3) paleta
+    *(volatile u32*)ENGB_DISPCNT = winSavedDispcnt;
+    *(volatile u16*)ENGB_BG2CNT = winSavedBg2cnt;
+    *(volatile u16*)ENGB_BG3CNT = winSavedBg3cnt;
+    *(volatile u16*)ENGB_BG3HOFS = winSavedHofs;
+    *(volatile u16*)ENGB_BG3VOFS = winSavedVofs;
+    WinWriteMap(0);
+    volatile u32* t = (volatile u32*)(WIN_BGVRAM + WIN_TILE_OFF);
+    for (u32 i = 0; i < 512 * 8; ++i)
+        t[i] = 0;
+    t = (volatile u32*)(WIN_BGVRAM + WIN_TILE_OFF + 528 * 32);
+    for (u32 i = 0; i < 193 * 8; ++i)
+        t[i] = 0;
+    volatile u16* p = (volatile u16*)(ENGB_BGPAL + WIN_PALNUM * 32);
+    for (u32 i = 0; i < 16; ++i)
+        p[i] = winSavedPal[i];
+    panelWarm = PANEL_READY_FRAMES;   // las pastillas vuelven en el acto
+}
+
+// Un fotograma con la ventana abierta: SELECT (o B) cierra, L/R cambian de Pokemon
+static void WinFrame()
+{
+    WinAssertRegs();
+    u32 keys = GCTX_HIDGetPressedKeys();
+    if (keys & (KEY_SELECT | KEY_B))
+    {
+        WinClose();
+        return;
+    }
+    if (winCount > 1 && (keys & (KEY_L | KEY_R)))
+    {
+        if (keys & KEY_R)
+            winSel = (u8)(((u32)winSel + 1) % (u32)winCount);
+        else
+            winSel = (u8)(((u32)winSel + (u32)winCount - 1) % (u32)winCount);
+        WinDrawPage();
+    }
+}
+
+extern "C" void StatPanelHide()
+{
+    WinClose();
+    PanelClear();
+    panelWarm = 0;
+}
+
+// Sustituye a la llamada de consulta del menu principal (cada fotograma mientras espera una eleccion)
+extern "C" u32 THUMB_BRANCH_LINK_BattleClient_ActionSelect_Root_0x10E(BtlvCore* btlCore)
+{
+    if (winOpen)
+    {
+        // Ventana abierta: el menu de debajo no recibe nada (no se consulta ni se llama a la original)
+        WinFrame();
+        return 0;
+    }
+    u32 result = BattleViewCmd_UI_SelectAction_Poll(btlCore);
+    if (result != 0)
+    {
+        // Se ha elegido algo (LUCHAR, BOLSA, POKEMON, HUIR...): fuera el panel
+        StatPanelHide();
+        return result;
+    }
+    if (panelWarm < PANEL_READY_FRAMES)
+        ++panelWarm;
+    else
+    {
+        PanelUpdate(btlCore);
+        if (GCTX_HIDGetPressedKeys() & KEY_SELECT)
+            WinOpen(btlCore);
+    }
+    return result;
+}
