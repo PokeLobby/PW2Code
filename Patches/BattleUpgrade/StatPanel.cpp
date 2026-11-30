@@ -24,6 +24,8 @@
 // Resultado de la eleccion del menu principal (0 = todavia nada); es la funcion original de la llamada
 // que se sustituye
 extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
+// Clima actual del campo (0 = ninguno); lo lee el icono de clima de la pantalla tactil
+extern "C" u32 BattleClient_GetWeather(BtlClientWk* client);
 
 // --- Ajustes de posicion (pantalla tactil, 256x192) --------------------------------------------
 // Flechas de las esquinas: x 0-15 / 240-255, y 23-38 y 129-144. Barra del reloj: y 0-14. El hexagono de
@@ -32,6 +34,9 @@ extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
 #define PANEL_RIVAL_X 182  // bloque rival (x 182-237)
 #define PANEL_Y 17         // primera fila, debajo de la barra del reloj
 #define PANEL_ROW_STEP 9   // 8 de alto + 1 de separacion
+// Icono de clima (OBJ del juego, x 209-249, y 20-53 en el savestate de la h10): con clima el bloque RIVAL
+// empieza justo debajo (3 px de margen); hasta 8 filas -> acaba en y 128, a la derecha de las Poke Balls
+#define PANEL_RIVAL_Y_WEATHER 56
 #define CHIP_W 56
 #define HEAD_W 40
 #define PANEL_READY_FRAMES 20
@@ -271,6 +276,7 @@ static void DrawItem(u8 (*px)[64], const Item* it)
 static u8 panelShown = 0;       // 1 mientras hay OBJ nuestros en la OAM
 static u8 panelWarm = 0;        // fotogramas seguidos con el menu listo
 static u32 panelPalSlot = 15;
+static u32 panelRivalY = PANEL_Y;          // el bloque RIVAL baja bajo el icono de clima
 static u32 panelDrawnCount = 0xffffffff;   // numero de elementos que habia al construir
 static u32 panelShownItems = 0;            // elementos con sitio reservado y dibujados (prefijo)
 static Item panelDrawn[PANEL_MAX_ITEMS];
@@ -412,7 +418,7 @@ static void PanelOamPut(u32 i)
         if (panelDrawn[j].side == it->side)
             ++row;
     u32 x = it->side ? PANEL_RIVAL_X : PANEL_OWN_X;
-    u32 y = PANEL_Y + row * PANEL_ROW_STEP;
+    u32 y = (it->side ? panelRivalY : PANEL_Y) + row * PANEL_ROW_STEP;
     for (u32 k = 0; k < pl->pieces; ++k)
     {
         // forma/tamano por numero de teselas: 4 = 32x8 (forma 1, tam 1), 2 = 16x8 (1, 0), 1 = 8x8 (0, 0)
@@ -524,6 +530,7 @@ static void PanelUpdate(BtlvCore* core)
         PanelClear();
         return;
     }
+    panelRivalY = (core->client && BattleClient_GetWeather(core->client) != 0) ? PANEL_RIVAL_Y_WEATHER : PANEL_Y;
     CollectItems(core);
     if (itemCount == 0)
     {

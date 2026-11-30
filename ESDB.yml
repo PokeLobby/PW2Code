@@ -2713,6 +2713,9 @@ Symbols:
   - Name: BattleClient_ActionSelect_Root
     Segment: 0xA7
     Address: 0x21b3669
+  - Name: BattleClient_GetWeather
+    Segment: 0xA7
+    Address: 0x21b91c9
   - Name: BattleAction_SetNull
     Segment: 0xA7
     Address: 0x21bdc9d
