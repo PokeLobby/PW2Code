@@ -5,21 +5,23 @@
 
 #include "server_flow.h"
 
-//COMMANDER (Comandar) para cualquier especie (streamers-serie-2#30)
-// Sin comprobar especie: en dobles/triples el portador se oculta en cualquier aliado valido y este gana +2 en
-// Atq, Def, AtEsp, DefEsp y Vel. Un aliado valido esta en el campo, no debilitado, no es ya anfitrion de otro
+//COMMANDER (Comandar): el portador puede ser de cualquier especie, el anfitrion solo Dondozo (streamers-serie-2#30)
+// En dobles/triples el portador se oculta en un Dondozo aliado valido y este gana +2 en
+// Atq, Def, AtEsp, DefEsp y Vel. Un Dondozo valido esta en el campo, no debilitado, no es ya anfitrion de otro
 // Comandar y no esta oculto (NOACTION). Un portador que ya es anfitrion no se oculta (evita que dos Comandar se
 // escondan el uno en el otro y bloqueen el combate). En individuales no hay aliado y no hace nada. Si el
 // anfitrion se debilita o deja el campo, el portador se libera.
 // work[0] -> the battle slot of the Dondozo
 // work[1] -> the index where the Dondozo slot is stored in the "pairedDondozos" array, plus one
+// Solo Dondozo (especie 977 en el hack) puede acoger al portador, como en el juego original
+#define COMMANDER_HOST_SPECIES 977
 static bool IsValidCommanderHost(ServerFlow * serverFlow, u32 pokemonSlot, u32 hostSlot) {
     if (hostSlot >= 24 || pokemonSlot >= 24 || hostSlot == pokemonSlot ||
         !MainModule_IsAllyMonID(pokemonSlot, hostSlot)) {
         return false;
     }
     BattleMon* hostMon = PokeCon_GetBattleMon(serverFlow->pokeCon, hostSlot);
-    return hostMon &&
+    return hostMon && hostMon->species == COMMANDER_HOST_SPECIES &&
         Handler_PokeIDToPokePos(serverFlow, hostSlot) != NULL_BATTLE_POS &&
         !BattleMon_IsFainted(hostMon) &&
         !BattleField_IsDondozoPaired(hostSlot) &&
