@@ -16,8 +16,25 @@
 // por Pokemon de Escudo Intrepido (BattleField dauntlessShieldFlag, se reinicia al empezar el combate), reutilizado
 // porque BattleUpgrade no se recompila; solo chocaria si el mismo Pokemon tuviera las dos habilidades en el
 // mismo combate. Sin mensaje propio (solo el cartel de la habilidad al entrar).
+// MEGAEVOLUCION (decision del dueno, streamers-serie-2#30): al megaevolucionar pierde el efecto. BattleMon_ChangeForm
+// recarga las estadisticas del BattleMon desde la ficha de la forma nueva (el bonus desaparece solo), asi que NO se
+// resta nada, y mientras este megaevolucionado (CanMegaEvolve == forma actual, la misma prueba del motor) no vuelve a
+// aplicarse al volver a entrar, conserve o no la habilidad. Tambien: si las estadisticas actuales son iguales a las de
+// la ficha (recarga por otro cambio de forma) no se resta de mas.
+extern "C" u8 CanMegaEvolve(BattleMon* battleMon);
 static u16 ZthStat(BattleMon* mon, BattleMonValue stat) {
     return (u16)BattleMon_GetRealStat(mon, stat);
+}
+static bool ZthMega(BattleMon* mon) {
+    u8 mega = CanMegaEvolve(mon);
+    return mega && mega == mon->form;
+}
+static bool ZthReloaded(BattleMon* mon) {
+    PartyPkm* src = BattleMon_GetSrcData(mon);
+    if (!src)
+        return false;
+    return ZthStat(mon, VALUE_ATTACK_STAT) == PokeParty_GetParam(src, PF_ATK, nullptr) &&
+           ZthStat(mon, VALUE_SPECIAL_ATTACK_STAT) == PokeParty_GetParam(src, PF_SPA, nullptr);
 }
 static void ZthSetStats(ServerFlow* serverFlow, u32 pokemonSlot, BattleMon* mon, u32 newAtk, u32 newSpA, bool popup) {
     HandlerParam_SetStat* setStat;
@@ -38,11 +55,13 @@ static void ZthRemove(ServerFlow* serverFlow, u32 pokemonSlot, u32* work) {
     if (!work[0])
         return;
     BattleMon* mon = Handler_GetBattleMon(serverFlow, pokemonSlot);
-    u32 atk = ZthStat(mon, VALUE_ATTACK_STAT);
-    u32 spa = ZthStat(mon, VALUE_SPECIAL_ATTACK_STAT);
-    atk = atk > work[1] + 1 ? atk - work[1] : 1;
-    spa = spa > work[2] + 1 ? spa - work[2] : 1;
-    ZthSetStats(serverFlow, pokemonSlot, mon, atk, spa, false);
+    if (!ZthMega(mon) && !ZthReloaded(mon)) {
+        u32 atk = ZthStat(mon, VALUE_ATTACK_STAT);
+        u32 spa = ZthStat(mon, VALUE_SPECIAL_ATTACK_STAT);
+        atk = atk > work[1] + 1 ? atk - work[1] : 1;
+        spa = spa > work[2] + 1 ? spa - work[2] : 1;
+        ZthSetStats(serverFlow, pokemonSlot, mon, atk, spa, false);
+    }
     work[0] = 0;
     work[1] = 0;
     work[2] = 0;
@@ -52,6 +71,8 @@ extern "C" void HandlerZeroToHeroSwitchIn(BattleEventItem * item, ServerFlow * s
     if (pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID) && work[0] == 0 &&
         BattleField_CheckDauntlessShieldFlag(pokemonSlot)) {
         BattleMon* mon = Handler_GetBattleMon(serverFlow, pokemonSlot);
+        if (ZthMega(mon))
+            return;   // megaevolucionado: sin efecto
         u32 atk = ZthStat(mon, VALUE_ATTACK_STAT);
         u32 spa = ZthStat(mon, VALUE_SPECIAL_ATTACK_STAT);
         u32 newAtk = atk + atk / 2;

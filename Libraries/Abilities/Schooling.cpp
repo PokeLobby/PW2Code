@@ -14,8 +14,27 @@
 // la ficha": otro efecto que haya tocado la estadistica entre medias (Truco Fuerza, Isofuerza) se respeta.
 // work[0] impide aplicarlo dos veces. La ficha (PartyPkm) no se toca.
 // Mensajes 1186 / 1189 al cruzar el umbral.
+// MEGAEVOLUCION (decision del dueno, streamers-serie-2#30): al megaevolucionar pierde el efecto. BattleMon_ChangeForm
+// recarga las estadisticas del BattleMon desde la ficha de la forma nueva (el bonus desaparece solo), asi que NO se
+// resta nada, y mientras este megaevolucionado (CanMegaEvolve == forma actual, la misma prueba del motor) no vuelve a
+// aplicarse (ni al entrar ni al fin de turno), conserve o no la habilidad. Tambien: si las estadisticas actuales son
+// iguales a las de la ficha (recarga por otro cambio de forma) no se resta de mas.
+extern "C" u8 CanMegaEvolve(BattleMon* battleMon);
+static bool SchoolingMega(BattleMon* mon) {
+    u8 mega = CanMegaEvolve(mon);
+    return mega && mega == mon->form;
+}
+// true si el BattleMon se ha recargado de la ficha (Ataque y At. Especial actuales = los de la ficha): el bonus ya no esta
+static bool SchoolingReloaded(BattleMon* mon);
 static u16 SchoolingStat(BattleMon* mon, BattleMonValue stat) {
     return (u16)BattleMon_GetRealStat(mon, stat);
+}
+static bool SchoolingReloaded(BattleMon* mon) {
+    PartyPkm* src = BattleMon_GetSrcData(mon);
+    if (!src)
+        return false;
+    return SchoolingStat(mon, VALUE_ATTACK_STAT) == PokeParty_GetParam(src, PF_ATK, nullptr) &&
+           SchoolingStat(mon, VALUE_SPECIAL_ATTACK_STAT) == PokeParty_GetParam(src, PF_SPA, nullptr);
 }
 static void SchoolingSetStats(ServerFlow* serverFlow, u32 pokemonSlot, BattleMon* mon, u32 newAtk, u32 newSpA) {
     HandlerParam_SetStat* setStat;
@@ -35,11 +54,13 @@ static bool SchoolingRemove(ServerFlow* serverFlow, u32 pokemonSlot, u32* work) 
     if (!work[0])
         return false;
     BattleMon* mon = Handler_GetBattleMon(serverFlow, pokemonSlot);
-    u32 atk = SchoolingStat(mon, VALUE_ATTACK_STAT);
-    u32 spa = SchoolingStat(mon, VALUE_SPECIAL_ATTACK_STAT);
-    atk = atk > work[1] + 1 ? atk - work[1] : 1;
-    spa = spa > work[2] + 1 ? spa - work[2] : 1;
-    SchoolingSetStats(serverFlow, pokemonSlot, mon, atk, spa);
+    if (!SchoolingMega(mon) && !SchoolingReloaded(mon)) {
+        u32 atk = SchoolingStat(mon, VALUE_ATTACK_STAT);
+        u32 spa = SchoolingStat(mon, VALUE_SPECIAL_ATTACK_STAT);
+        atk = atk > work[1] + 1 ? atk - work[1] : 1;
+        spa = spa > work[2] + 1 ? spa - work[2] : 1;
+        SchoolingSetStats(serverFlow, pokemonSlot, mon, atk, spa);
+    }
     work[0] = 0;
     work[1] = 0;
     work[2] = 0;
@@ -48,8 +69,8 @@ static bool SchoolingRemove(ServerFlow* serverFlow, u32 pokemonSlot, u32* work) 
 extern "C" void HandlerSchooling(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID)) {
         BattleMon* currentMon = Handler_GetBattleMon(serverFlow, pokemonSlot);
-        if (BattleMon_IsFainted(currentMon)) {
-            return;
+        if (BattleMon_IsFainted(currentMon) || SchoolingMega(currentMon)) {
+            return;   // megaevolucionado: sin efecto
         }
         u32 school = 0;
         u16 msgID = BATTLE_SCHOOLING_INACTIVE_MSGID;
