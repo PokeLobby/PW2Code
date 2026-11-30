@@ -19,6 +19,7 @@
 #include "battle_mon.h"
 #include "types.h"
 #include "main_module.h"
+#include "server_events.h"
 #include "poke_party.h"
 #include "conditions.h"
 #include "nds/fs.h"
@@ -754,10 +755,347 @@ static char* WinCat(char* d, const char* s)
     return d;
 }
 
+// --- Estadisticas efectivas con habilidad (streamers-serie-2#31, tanda 1) ---------------------------------
+// ATQ, DEF, A.ESP, D.ESP, PREC y EVA salen de una tabla de datos (sin efectos secundarios: no llama al motor
+// para nada que no sea leer); VEL la calcula el propio motor (ServerEvent_CalculateSpeed sobre una COPIA del
+// BattleMon con la etapa de velocidad a cero, tercer argumento 0: sin Espacio Raro), asi entran Pañuelo Elegido,
+// Viento Afin, paralisis, Inicio Lento, Liviano, Nado Rapido... sin duplicar reglas. Los niveles no cuentan
+// (siguen en las marcas y en el multiplicador de la derecha). Solo propios y aliados: el rival no cambia.
+#define EF_ATK 0x01
+#define EF_DEF 0x02
+#define EF_SPA 0x04
+#define EF_SPD 0x08
+#define EF_SPE 0x10     // la cifra la da el motor; aqui solo el texto y la condicion (y la tabla si no hay servidor)
+#define EF_ACC 0x20
+#define EF_EVA 0x40
+
+enum EffCond
+{
+    EC_ALWAYS = 0, EC_STATUS, EC_POISON, EC_BURN, EC_CONFUSED, EC_HP_HALF, EC_SUN, EC_RAIN, EC_SAND, EC_SNOW,
+    EC_ELECTRIC, EC_GRASSY, EC_UNBURDEN, EC_SLOWSTART, EC_PARADOX_SUN, EC_PARADOX_ELEC, EC_OVERLORD
+};
+
+struct EffRow
+{
+    u16 abil;
+    u8 stats;
+    u8 cond;
+    u16 mult;       // base 4096
+};
+// Multiplicadores leidos en los manejadores (vanilla en ovl167 y DLL del hack); Don Floral, Mas/Menos, las
+// Ruinas y las de objeto quedan para la tanda 2
+static const EffRow effRows[] = {
+    {37, EF_ATK, EC_ALWAYS, 8192},                  // Potencia
+    {74, EF_ATK, EC_ALWAYS, 8192},                  // Energia Pura
+    {55, EF_ATK, EC_ALWAYS, 6144},                  // Entusiasmo
+    {55, EF_ACC, EC_ALWAYS, 3277},
+    {255, EF_ATK, EC_ALWAYS, 6144},                 // Monotema
+    {169, EF_DEF, EC_ALWAYS, 8192},                 // Pelaje Recio (en el hack: dano fisico x0.5)
+    {14, EF_ACC, EC_ALWAYS, 5325},                  // Ojocompuesto
+    {162, EF_ACC, EC_ALWAYS, 4505},                 // Tinovictoria
+    {62, EF_ATK, EC_STATUS, 6144},                  // Agallas
+    {63, EF_DEF, EC_STATUS, 6144},                  // Escama Esp.
+    {94, EF_SPA, EC_SUN, 6144},                     // Poder Solar
+    {137, EF_ATK, EC_POISON, 6144},                 // Im. Toxico
+    {138, EF_SPA, EC_BURN, 6144},                   // Im. Ardiente
+    {129, EF_ATK | EF_SPA, EC_HP_HALF, 2048},       // Flaqueza
+    {8, EF_EVA, EC_SAND, 3277},                     // Velo Arena
+    {81, EF_EVA, EC_SNOW, 3277},                    // Manto Niveo
+    {77, EF_EVA, EC_CONFUSED, 2048},                // Tumbos
+    {179, EF_DEF, EC_GRASSY, 6144},                 // Manto Frondoso
+    {288, EF_ATK, EC_SUN, 5461},                    // Latido Oricalco
+    {289, EF_SPA, EC_ELECTRIC, 5461},               // Motor Hadronico
+    {112, EF_ATK | EF_SPE, EC_SLOWSTART, 2048},     // Inicio Lento
+    {33, EF_SPE, EC_RAIN, 8192},                    // Nado Rapido
+    {34, EF_SPE, EC_SUN, 8192},                     // Clorofila
+    {146, EF_SPE, EC_SAND, 8192},                   // Impetu Arena
+    {202, EF_SPE, EC_SNOW, 8192},                   // Quitanieves
+    {207, EF_SPE, EC_ELECTRIC, 8192},               // Cola Surf
+    {95, EF_SPE, EC_STATUS, 6144},                  // Pies Rapidos
+    {84, EF_SPE, EC_UNBURDEN, 8192},                // Liviano
+    {281, 0, EC_PARADOX_SUN, 0},                    // Paleosintesis: estadistica y multiplicador del work
+    {282, 0, EC_PARADOX_ELEC, 0},                   // Carga Cuark
+    {293, EF_ATK | EF_SPA, EC_OVERLORD, 0},         // General Supremo: multiplicador del work
+};
+#define EFF_ROW_COUNT (sizeof(effRows) / sizeof(effRows[0]))
+#define ABIL_VICTORY_STAR_ID 162
+
+struct EffCtx
+{
+    BattleMon* mon;
+    BattleEventItem* item;     // item de la habilidad (nullptr si no esta registrado)
+    ServerFlow* sf;            // nullptr si el cliente no tiene servidor
+    int weather;               // -1 = sin leer
+    int terrain;
+};
+
+static BtlvCore* winCore = nullptr;
+
+static ServerFlow* WinServerFlow()
+{
+    if (!winCore || !winCore->mainModule)
+        return nullptr;
+    BtlServerWk* sv = winCore->mainModule->server;
+    if ((u32)sv < 0x02000000 || (u32)sv >= 0x02400000)
+        return nullptr;
+    ServerFlow* sf = sv->serverFlow;
+    if ((u32)sf < 0x02000000 || (u32)sf >= 0x02400000 || sf->server != sv)
+        return nullptr;
+    return sf;
+}
+
+static u32 EffWeather(EffCtx* c)
+{
+    if (c->weather < 0)
+        c->weather = c->sf ? (int)ServerEvent_GetWeather(c->sf) : (g_BattleField ? (int)g_BattleField->weather : 0);
+    return (u32)c->weather;
+}
+
+static u32 EffTerrain(EffCtx* c)
+{
+    if (c->terrain < 0)
+        c->terrain = c->sf ? (int)ServerEvent_GetTerrain(c->sf) : (g_BattleField ? (int)g_BattleField->terrain : 0);
+    return (u32)c->terrain;
+}
+
+// Estadistica y multiplicador de una fila (las de Paleosintesis, Carga Cuark y General Supremo salen del work)
+static void EffRowGet(EffCtx* c, const EffRow* r, u8* stats, u32* mult)
+{
+    *stats = r->stats;
+    *mult = r->mult;
+    if (r->cond == EC_PARADOX_SUN || r->cond == EC_PARADOX_ELEC)
+    {
+        u32 st = c->item ? c->item->work[0] : 0;
+        *stats = (st >= 1 && st <= 5) ? (u8)(1u << (st - 1)) : 0;    // STATSTAGE_ATTACK..SPEED = bit 0..4
+        *mult = st == 5 ? 6144 : 5324;
+    }
+    else if (r->cond == EC_OVERLORD)
+        *mult = 4096 + (c->item ? c->item->work[0] : 0);
+}
+
+__attribute__((optimize("no-jump-tables"))) static bool EffRowActive(EffCtx* c, const EffRow* r)
+{
+    BattleMon* m = c->mon;
+    u32 cond = r->cond;
+    if (cond == EC_ALWAYS)
+        return true;
+    if (cond == EC_STATUS)
+        return BattleMon_GetStatus(m) != 0;
+    if (cond == EC_POISON)
+        return BattleMon_CheckIfMoveCondition(m, CONDITION_POISON) != 0;
+    if (cond == EC_BURN)
+        return BattleMon_CheckIfMoveCondition(m, CONDITION_BURN) != 0;
+    if (cond == EC_CONFUSED)
+        return BattleMon_CheckIfMoveCondition(m, CONDITION_CONFUSION) != 0;
+    if (cond == EC_HP_HALF)
+    {
+        u32 half = m->maxHP / 2;
+        if (half == 0)
+            half = 1;
+        return m->currentHP <= half;
+    }
+    if (cond == EC_SUN)
+        return EffWeather(c) == WEATHER_SUN;
+    if (cond == EC_RAIN)
+        return EffWeather(c) == WEATHER_RAIN;
+    if (cond == EC_SAND)
+        return EffWeather(c) == WEATHER_SANDSTORM;
+    if (cond == EC_SNOW)
+        return EffWeather(c) == WEATHER_HAIL;
+    if (cond == EC_ELECTRIC)
+        return EffTerrain(c) == TERRAIN_ELECTRIC;
+    if (cond == EC_GRASSY)
+        return EffTerrain(c) == TERRAIN_GRASSY;
+    if (cond == EC_UNBURDEN)
+        return c->item && c->item->work[0] == 1 && m->heldItem == 0;
+    if (cond == EC_SLOWSTART)
+        return c->item && c->item->work[3] != 0;
+    if (cond == EC_PARADOX_SUN || cond == EC_PARADOX_ELEC)
+    {
+        if (!c->item || c->item->work[0] == 0)
+            return false;
+        if (c->item->work[1] == 1)
+            return true;
+        return cond == EC_PARADOX_SUN ? EffWeather(c) == WEATHER_SUN : EffTerrain(c) == TERRAIN_ELECTRIC;
+    }
+    if (cond == EC_OVERLORD)
+        return c->item && c->item->work[0] != 0;
+    return false;
+}
+
+static void EffInit(EffCtx* c, BattleMon* mon)
+{
+    c->mon = mon;
+    c->sf = WinServerFlow();
+    c->weather = -1;
+    c->terrain = -1;
+    u32 ab = mon->currentAbility ? mon->currentAbility : mon->ability;
+    c->item = WinAbilItem(BattleMon_GetID(mon), ab);
+}
+
+// ratio[7] (base 4096) en el orden ATQ DEF A.ESP D.ESP VEL PREC EVA con las filas activas de la habilidad
+static void EffCompute(EffCtx* c, u32 ab, u32* ratio)
+{
+    for (u32 i = 0; i < 7; ++i)
+        ratio[i] = 4096;
+    // Gas Reactivo: sin item la habilidad esta anulada (si no hay Gas Reactivo se da por activa)
+    bool nullified = !c->item && g_BattleField && g_BattleField->neutralizingGasMons > 0;
+    if (!nullified)
+        for (u32 k = 0; k < EFF_ROW_COUNT; ++k)
+        {
+            const EffRow* r = &effRows[k];
+            if (r->abil != ab || !EffRowActive(c, r))
+                continue;
+            u8 stats;
+            u32 mult;
+            EffRowGet(c, r, &stats, &mult);
+            for (u32 b = 0; b < 7; ++b)
+                if (stats & (1u << b))
+                    ratio[b] = (ratio[b] * mult + 2048) >> 12;
+        }
+    // Tinovictoria tambien sube la precision de los aliados del campo
+    BattleMon* self = c->mon;
+    for (u32 i = 0; i < winCount; ++i)
+    {
+        BattleMon* o = winMons[i];
+        if (o == self || !winOwnFlag[i] || BattleMon_IsFainted(o))
+            continue;
+        u32 oab = o->currentAbility ? o->currentAbility : o->ability;
+        if (oab == ABIL_VICTORY_STAR_ID && WinAbilItem(BattleMon_GetID(o), oab))
+            ratio[5] = (ratio[5] * 4505 + 2048) >> 12;
+    }
+}
+
+// Multiplicacion de punto fijo del motor (0x21bd364): redondea hacia abajo si el resto es <= 0.5
+static u32 EffMulFx(u32 a, u32 b)
+{
+    u32 p = a * b;
+    u32 r = p >> 12;
+    if ((p & 0xfff) > 0x800)
+        ++r;
+    return r;
+}
+
+// VEL que usa el juego ahora, sin la etapa de velocidad: el calculo real del motor sobre una copia del BattleMon.
+// No empuja nada en la cola del servidor ni saca carteles (ver la entrega); sin servidor devuelve 0.
+static BattleMon effCopy;
+static u32 EffEngineSpeed(ServerFlow* sf, BattleMon* mon)
+{
+    if (!sf)
+        return 0;
+    sys_memcpy(mon, &effCopy, sizeof(BattleMon));
+    effCopy.statStageParam.SpeedStage = 6;
+    return ServerEvent_CalculateSpeed(sf, &effCopy, 0);
+}
+
+static u32 EffFmtMult(char* d, u32 m)
+{
+    u32 t = (m * 10 + 2048) >> 12;
+    char* e = d;
+    *e++ = 'X';
+    e = WinUtoa(t / 10, e);
+    if (t % 10)
+    {
+        *e++ = '.';
+        *e++ = (char)('0' + t % 10);
+    }
+    *e = 0;
+    return (u32)(e - d);
+}
+
+static char* EffAppendStats(char* d, u8 stats, u32 mult)
+{
+    bool first = true;
+    for (u32 b = 0; b < 7; ++b)
+        if (stats & (1u << b))
+        {
+            if (!first)
+                d = WinCat(d, " Y ");
+            d = WinCat(d, winStatNames[b]);
+            first = false;
+        }
+    *d++ = ' ';
+    d += EffFmtMult(d, mult);
+    return d;
+}
+
+__attribute__((optimize("no-jump-tables"))) static const char* EffInactiveText(EffCtx* c, u32 cond)
+{
+    switch (cond)
+    {
+    case EC_STATUS: return "SIN ESTADO";
+    case EC_POISON: return "NO ENVENENADO";
+    case EC_BURN: return "NO QUEMADO";
+    case EC_CONFUSED: return "NO CONFUSO";
+    case EC_HP_HALF: return "PS ALTOS";
+    case EC_SUN: case EC_PARADOX_SUN: return "SIN SOL";
+    case EC_RAIN: return "SIN LLUVIA";
+    case EC_SAND: return "SIN ARENA";
+    case EC_SNOW: return "SIN NIEVE";
+    case EC_ELECTRIC: case EC_PARADOX_ELEC: return "SIN CAMPO ELECTRICO";
+    case EC_GRASSY: return "SIN CAMPO DE HIERBA";
+    case EC_UNBURDEN: return c->mon->heldItem ? "CON OBJETO" : "NO HA PERDIDO OBJETO";
+    case EC_SLOWSTART: return "TERMINADO";
+    case EC_OVERLORD: return "SIN ALIADOS CAIDOS";
+    }
+    return "";
+}
+
+// Linea EFECTO de las habilidades de la tabla (solo propios y aliados). Devuelve el color o 0 si no es de la tabla.
+// Texto: "NOMBRE: ATQ X2" en verde si actua, "NOMBRE: SIN LLUVIA" en gris si no; si no cabe, sin el nombre.
+__attribute__((optimize("no-jump-tables"))) static u8 WinStatLine(EffCtx* c, u32 ab, const char* name, char* out)
+{
+    char fx[40];
+    char* d = fx;
+    fx[0] = 0;
+    const EffRow* first = nullptr;
+    bool anyActive = false;
+    bool nullified = !c->item && g_BattleField && g_BattleField->neutralizingGasMons > 0;
+    for (u32 k = 0; k < EFF_ROW_COUNT; ++k)
+    {
+        const EffRow* r = &effRows[k];
+        if (r->abil != ab)
+            continue;
+        if (!first)
+            first = r;
+        if (nullified || !EffRowActive(c, r))
+            continue;
+        u8 stats;
+        u32 mult;
+        EffRowGet(c, r, &stats, &mult);
+        if (!stats)
+            continue;
+        if (anyActive)
+            d = WinCat(d, ", ");
+        d = EffAppendStats(d, stats, mult);
+        anyActive = true;
+    }
+    if (!first)
+        return 0;
+    if (anyActive && first->cond == EC_SLOWSTART && c->item)
+    {
+        u32 left = 5u > c->item->work[1] ? 5u - c->item->work[1] : 0;
+        d = WinCat(d, ", ");
+        d = WinUtoa(left, d);
+        d = WinCat(d, left == 1 ? " TURNO" : " TURNOS");
+    }
+    const char* body = fx;
+    if (!anyActive)
+        body = nullified ? "ANULADA" : EffInactiveText(c, first->cond);
+    char* o = out;
+    if (name && name[0] && TextWidth(name) + TextWidth(": ") + TextWidth(body) <= 186)
+    {
+        o = WinCat(o, name);
+        o = WinCat(o, ": ");
+    }
+    WinCat(o, body);
+    return anyActive ? W_UP : W_DIM;
+}
+
 // Rellena out con el texto de la linea y devuelve el color (0 = sin linea). Rival: solo estados ya publicos
 // (los que el juego ya ha ensenado con cartel, mensaje o animacion); nunca "intacto/disponible/sin presa".
 // sin tablas de saltos: el switch generaria __gnu_thumb1_case_*, que RPMTool no resuelve (valdria 0)
-__attribute__((optimize("no-jump-tables"))) static u8 WinEffectLine(BattleMon* mon, bool own, FSFile* f, b32 isOpen, char* out)
+__attribute__((optimize("no-jump-tables"))) static u8 WinEffectLine(BattleMon* mon, bool own, FSFile* f, b32 isOpen, char* out, EffCtx* ctx, const char* abilName)
 {
     out[0] = 0;
     if (!g_BattleField)
@@ -897,6 +1235,9 @@ __attribute__((optimize("no-jump-tables"))) static u8 WinEffectLine(BattleMon* m
         WinCat(out, w0 == 0 ? "SIN PRESA" : (w0 == 1 ? "PRESA: BAJA DEFENSA" : "PRESA: PARALIZA"));
         return w0 == 0 ? W_DIM : W_UP;
     }
+    // habilidades de la tabla de estadisticas efectivas (solo propios y aliados)
+    if (own && ctx)
+        return WinStatLine(ctx, ab, abilName, out);
     return 0;
 }
 
@@ -928,8 +1269,15 @@ static void WinDrawPage()
         if (mon->heldItem)
             WinLoadText(&f, isOpen, 64, mon->heldItem, item, sizeof(item));
     }
-    char eff[48];
-    u8 effCol = WinEffectLine(mon, own, &f, isOpen, eff);
+    EffCtx ctx;
+    u32 ratio[7] = {4096, 4096, 4096, 4096, 4096, 4096, 4096};
+    if (own)
+    {
+        EffInit(&ctx, mon);
+        EffCompute(&ctx, mon->currentAbility ? mon->currentAbility : mon->ability, ratio);
+    }
+    char eff[64];
+    u8 effCol = WinEffectLine(mon, own, &f, isOpen, eff, own ? &ctx : nullptr, abil);
     if (isOpen)
         romfs_fclose(&f);
     if (!name[0])
@@ -997,6 +1345,21 @@ static void WinDrawPage()
         fic[4] = PokeParty_GetParam(src, PF_SPE, nullptr);
     }
 
+    // Valor que el juego usa (sin niveles): estadistica del BattleMon (ya incluye Banco, Cambio Tactico...) por el
+    // multiplicador de la habilidad; VEL la da el motor
+    u32 effv[5] = {real[0], real[1], real[2], real[3], real[4]};
+    if (own)
+    {
+        for (u32 k = 0; k < 4; ++k)
+            if (ratio[k] != 4096)
+                effv[k] = EffMulFx(real[k], ratio[k]);
+        u32 sp = EffEngineSpeed(ctx.sf, mon);
+        if (sp)
+            effv[4] = sp;
+        else if (ratio[4] != 4096)
+            effv[4] = EffMulFx(real[4], ratio[4]);
+    }
+
     if (own)
     {
         char num[16];
@@ -1044,17 +1407,27 @@ static void WinDrawPage()
         if (own && i < 5)
         {
             char num[8];
-            WinUtoa(real[i], num);
-            if (fic[i] != real[i])
+            WinUtoa(effv[i], num);
+            if (fic[i] != effv[i])
             {
                 char old[8];
                 WinUtoa(fic[i], old);
                 int vx = WinText(62, y + 1, old, W_DIM);
                 vx = WinText(vx + 1, y + 1, ">", W_WHITE);
-                WinText(vx + 1, y + 1, num, real[i] > fic[i] ? W_UP : W_DOWN);
+                WinText(vx + 1, y + 1, num, effv[i] > fic[i] ? W_UP : W_DOWN);
             }
             else
                 WinText(62, y + 1, num, W_WHITE);
+        }
+        else if (own && ratio[i] != 4096)
+        {
+            // PREC y EVA: 100 de base; PREC = lo que acierta, EVA = lo dificil que es acertarle
+            u32 cur = i == 5 ? (100 * ratio[i] + 2048) >> 12 : (100 * 4096 + ratio[i] / 2) / ratio[i];
+            char num[8];
+            WinUtoa(cur, num);
+            int vx = WinText(62, y + 1, "100", W_DIM);
+            vx = WinText(vx + 1, y + 1, ">", W_WHITE);
+            WinText(vx + 1, y + 1, num, cur > 100 ? W_UP : W_DOWN);
         }
         for (int k = 0; k < 6; ++k)
         {
@@ -1188,6 +1561,7 @@ static void WinOpen(BtlvCore* core)
         winSavedPal[i] = p[i];
     winSel = 0;
     winOpen = 1;
+    winCore = core;
     WinDrawPage();
     WinWriteMap(1);
     WinAssertRegs();
