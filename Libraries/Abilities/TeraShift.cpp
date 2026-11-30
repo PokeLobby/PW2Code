@@ -5,7 +5,7 @@
 
 #include "server_flow.h"
 
-// TERA SHIFT (Teraformacion) para cualquier especie (streamers-serie-2#30)
+// TERA SHIFT (Teracambio, id 307; Teraformacion 0 es otra habilidad: TeraformZero) para cualquier especie (streamers-serie-2#30)
 // Sin cambio de forma ni comprobar especie: cada vez que entra al campo, +1 Defensa y +1 Def. Especial
 // (con cartel de la habilidad). TeraShell y TeraformZero no se tocan.
 extern "C" void HandlerTeraShift(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {

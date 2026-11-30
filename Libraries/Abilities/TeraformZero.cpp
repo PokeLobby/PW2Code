@@ -6,7 +6,8 @@
 
 #include "server_flow.h"
 
-// TERAFORM ZERO
+// TERAFORM ZERO (Teraformacion 0): quita clima y campo cada vez que entra al campo (cualquier especie) y,
+// como antes, al cambiarle la habilidad (streamers-serie-2#30)
 extern "C" void HandlerTeraformZero(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID)) {
         BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_ADD, pokemonSlot);
@@ -29,6 +30,7 @@ extern "C" void HandlerTeraformZero(BattleEventItem * item, ServerFlow * serverF
     }
 }
 BattleEventHandlerTableEntry TeraformZeroHandlers[]{
+    {EVENT_SWITCH_IN, HandlerTeraformZero},
     {EVENT_AFTER_ABILITY_CHANGE, HandlerTeraformZero},
 };
 extern "C" BattleEventHandlerTableEntry * EventAddTeraformZero(u32 * handlerAmount) {
