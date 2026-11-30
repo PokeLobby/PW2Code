@@ -5,28 +5,34 @@
 
 #include "server_flow.h"
 
-//COMMANDER
+//COMMANDER (Comandar) para cualquier especie (streamers-serie-2#30)
+// Sin comprobar especie: en dobles/triples el portador se oculta en cualquier aliado valido y este gana +2 en
+// Atq, Def, AtEsp, DefEsp y Vel. Un aliado valido esta en el campo, no debilitado, no es ya anfitrion de otro
+// Comandar y no esta oculto (NOACTION). Un portador que ya es anfitrion no se oculta (evita que dos Comandar se
+// escondan el uno en el otro y bloqueen el combate). En individuales no hay aliado y no hace nada. Si el
+// anfitrion se debilita o deja el campo, el portador se libera.
 // work[0] -> the battle slot of the Dondozo
 // work[1] -> the index where the Dondozo slot is stored in the "pairedDondozos" array, plus one
+static bool IsValidCommanderHost(ServerFlow * serverFlow, u32 pokemonSlot, u32 hostSlot) {
+    if (hostSlot >= 24 || pokemonSlot >= 24 || hostSlot == pokemonSlot ||
+        !MainModule_IsAllyMonID(pokemonSlot, hostSlot)) {
+        return false;
+    }
+    BattleMon* hostMon = PokeCon_GetBattleMon(serverFlow->pokeCon, hostSlot);
+    return hostMon &&
+        Handler_PokeIDToPokePos(serverFlow, hostSlot) != NULL_BATTLE_POS &&
+        !BattleMon_IsFainted(hostMon) &&
+        !BattleField_IsDondozoPaired(hostSlot) &&
+        !BattleMon_GetConditionFlag(hostMon, CONDITIONFLAG_NOACTION);
+}
 extern "C" u32 FindCommanderAlly(ServerFlow * serverFlow, u32 pokemonSlot) {
     for (u8 i = 0; i < 24; ++i) {
         BattleMon* affectedMon = PokeCon_GetBattleMon(serverFlow->pokeCon, i);
         if (affectedMon) {
 
             u32 affectedSlot = BattleMon_GetID(affectedMon);
-            if (affectedSlot != pokemonSlot &&
-                MainModule_IsAllyMonID(pokemonSlot, affectedSlot)) {
-
-                u32 affectedPos = Handler_PokeIDToPokePos(serverFlow, affectedSlot);
-                // If it's currently in the battlefield
-                // TODO: ADD DONDOZO
-                if (affectedPos != NULL_BATTLE_POS &&
-                    !BattleMon_IsFainted(affectedMon) &&
-                    affectedMon->species == PKM_NULL &&
-                    // Check that this Dondozo is not already paired
-                    !BattleField_IsDondozoPaired(affectedSlot)) {
-                    return affectedSlot;
-                }
+            if (IsValidCommanderHost(serverFlow, pokemonSlot, affectedSlot)) {
+                return affectedSlot;
             }
         }
     }
@@ -42,12 +48,13 @@ extern "C" void CommanderStart(ServerFlow * serverFlow, u32 pokemonSlot, u32 * w
         dondozoSlot = FindCommanderAlly(serverFlow, pokemonSlot);
     }
 
+    // Sin anfitrion valido (individuales, ya emparejado, oculto...) o el portador ya es anfitrion: nada
+    if (!IsValidCommanderHost(serverFlow, pokemonSlot, dondozoSlot) ||
+        BattleField_IsDondozoPaired(pokemonSlot)) {
+        return;
+    }
     BattleMon* tatsugiriMon = Handler_GetBattleMon(serverFlow, pokemonSlot);
-    BattleMon* dondozoMon = Handler_GetBattleMon(serverFlow, dondozoSlot);
-    // TODO: ADD TATSUGIRI AND DONDOZO
-    if (!tatsugiriMon || !dondozoMon ||
-        tatsugiriMon->species != PKM_NULL ||
-        dondozoMon->species != PKM_NULL) {
+    if (!tatsugiriMon) {
         return;
     }
 
@@ -148,30 +155,44 @@ extern "C" void HandlerCommanderSwitchInStart(BattleEventItem * item, ServerFlow
         CommanderStart(serverFlow, pokemonSlot, work, pokemonSlot);
     }
 }
+static void CommanderRelease(ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
+    // Remove Tatsugiris hide state
+    HandlerParam_SetConditionFlag* setConditionFlag;
+    setConditionFlag = (HandlerParam_SetConditionFlag*)BattleHandler_PushWork(serverFlow, EFFECT_RESET_CONDITION_FLAG, pokemonSlot);
+    setConditionFlag->pokeID = pokemonSlot;
+    setConditionFlag->flag = CONDITIONFLAG_SHADOWFORCE;
+    BattleHandler_PopWork(serverFlow, setConditionFlag);
+
+    // Remove Tatsugiris No Action state
+    setConditionFlag = (HandlerParam_SetConditionFlag*)BattleHandler_PushWork(serverFlow, EFFECT_RESET_CONDITION_FLAG, pokemonSlot);
+    setConditionFlag->pokeID = pokemonSlot;
+    setConditionFlag->flag = CONDITIONFLAG_NOACTION;
+    BattleHandler_PopWork(serverFlow, setConditionFlag);
+
+    ServerDisplay_AddCommon(serverFlow->serverCommandQueue, SCID_Hide, pokemonSlot, 0);
+
+    work[0] = BATTLE_MAX_SLOTS;
+    work[1] = 0;
+}
 extern "C" void HandlerCommanderFainted(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (work[1] > 0) {
         u32 pairIndex = work[1] - 1;
 
         u32 currentSlot = BattleEventVar_GetValue(VAR_MON_ID);
         if (currentSlot == BattleField_GetDondozoFromPair(pairIndex)) {
-
-            // Remove Tatsugiris hide state
-            HandlerParam_SetConditionFlag* setConditionFlag;
-            setConditionFlag = (HandlerParam_SetConditionFlag*)BattleHandler_PushWork(serverFlow, EFFECT_RESET_CONDITION_FLAG, pokemonSlot);
-            setConditionFlag->pokeID = pokemonSlot;
-            setConditionFlag->flag = CONDITIONFLAG_SHADOWFORCE;
-            BattleHandler_PopWork(serverFlow, setConditionFlag);
-
-            // Remove Tatsugiris No Action state
-            setConditionFlag = (HandlerParam_SetConditionFlag*)BattleHandler_PushWork(serverFlow, EFFECT_RESET_CONDITION_FLAG, pokemonSlot);
-            setConditionFlag->pokeID = pokemonSlot;
-            setConditionFlag->flag = CONDITIONFLAG_NOACTION;
-            BattleHandler_PopWork(serverFlow, setConditionFlag);
-
-            ServerDisplay_AddCommon(serverFlow->serverCommandQueue, SCID_Hide, pokemonSlot, 0);
-
-            work[0] = BATTLE_MAX_SLOTS;
-            work[1] = 0;
+            CommanderRelease(serverFlow, pokemonSlot, work);
+        }
+    }
+}
+// Red de seguridad: si el anfitrion ya no esta en el campo (se retiro sin debilitarse) o esta debilitado, el
+// portador se libera al final del turno para no quedar oculto para siempre
+extern "C" void HandlerCommanderHostGone(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
+    if (work[1] > 0 && pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID)) {
+        u32 hostSlot = BattleField_GetDondozoFromPair(work[1] - 1);
+        BattleMon* hostMon = (hostSlot < BATTLE_MAX_SLOTS) ? PokeCon_GetBattleMon(serverFlow->pokeCon, hostSlot) : 0;
+        if (!hostMon || BattleMon_IsFainted(hostMon) ||
+            Handler_PokeIDToPokePos(serverFlow, hostSlot) == NULL_BATTLE_POS) {
+            CommanderRelease(serverFlow, pokemonSlot, work);
         }
     }
 }
@@ -179,6 +200,7 @@ BattleEventHandlerTableEntry CommanderHandlers[]{
     {EVENT_SWITCH_IN, HandlerCommanderSwitchIn},
     {EVENT_AFTER_LAST_SWITCHIN, HandlerCommanderSwitchInStart},
     {EVENT_NOTIFY_FAINTED, HandlerCommanderFainted},
+    {EVENT_TURN_CHECK_DONE, HandlerCommanderHostGone},
 };
 extern "C" BattleEventHandlerTableEntry * EventAddCommander(u32 * handlerAmount) {
     *handlerAmount = ARRAY_COUNT(CommanderHandlers);
