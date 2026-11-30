@@ -8,9 +8,8 @@
 // BATTLE BOND
 extern "C" void HandlerBattleBond(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     BattleMon* currentMon = Handler_GetBattleMon(serverFlow, pokemonSlot);
-    // TODO: ADD GRENINJA
-    if (BattleMon_GetSpecies(currentMon) == PKM_NULL &&
-        pokemonSlot == BattleEventVar_GetValue(VAR_ATTACKING_MON) &&
+    // Cualquier especie (streamers-serie-2#29): sin comprobar especie ni forma
+    if (pokemonSlot == BattleEventVar_GetValue(VAR_ATTACKING_MON) &&
         !BattleField_CheckBattleBondFlag(pokemonSlot)) {
 
         u32 targetCount = BattleEventVar_GetValue(VAR_TARGET_COUNT);
@@ -18,8 +17,7 @@ extern "C" void HandlerBattleBond(BattleEventItem * item, ServerFlow * serverFlo
 
             u32 targetSlot = BattleEventVar_GetValue((BattleEventVar)(VAR_TARGET_MON_ID + i));
             BattleMon* targetMon = Handler_GetBattleMon(serverFlow, targetSlot);
-            if (BattleMon_IsFainted(targetMon) &&
-                BattleMon_GetValue(currentMon, VALUE_FORM) != 1) {
+            if (BattleMon_IsFainted(targetMon)) {
                 BattleField_SetBattleBondFlag(pokemonSlot);
 #if GEN9_BATTLE_BOND
                 BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_ADD, pokemonSlot);
@@ -55,6 +53,7 @@ extern "C" void HandlerBattleBond(BattleEventItem * item, ServerFlow * serverFlo
                 BattleHandler_StrSetup(&message->str, 2u, BATTLE_BATTLE_BOND_MSGID);
                 BattleHandler_AddArg(&message->str, pokemonSlot);
                 BattleHandler_PopWork(serverFlow, message);
+                break; // una sola vez por combate aunque caigan dos rivales a la vez
 #else
                 HandlerParam_ChangeForm* changeForm;
                 changeForm = (HandlerParam_ChangeForm*)BattleHandler_PushWork(serverFlow, EFFECT_CHANGE_FORM, pokemonSlot);

@@ -2,16 +2,19 @@
 #if EXPAND_ABILITIES
 
 #include "Patches/BattleUpgrade/BattleEngine.h"
+#include "Patches/BattleUpgrade/include/BattleField.h"
 
 #include "server_flow.h"
 #include "server_events.h"
 
-// ICE FACE
-// Hack PokeLobby (streamers-serie-2#28): con las habilidades aleatorias, Cara de Hielo le toca a
-// cualquier especie, y el manejador original solo valia para Eiscue (y estaba sin terminar). Ahora vale
-// para todos y sin cambio de forma: el primer golpe FISICO que recibe no le hace daño (los especiales no
-// gastan la cara), con cartel de la habilidad y mensaje. El estado (cara rota o no) vive en el work del
-// manejador: se repone al volver a salir al campo y tambien al empezar a granizar.
+// ICE FACE (Cara de Hielo) como en novena generacion, para cualquier especie y sin cambio de forma
+// (streamers-serie-2#28, ajuste #30): el primer golpe FISICO que recibe no le hace dano (los especiales no gastan la
+// cara) y la cara se rompe, sin dano propio. NO se repone al retirarse y volver. Se repone cuando empieza a
+// granizar/nevar con el portador en el campo (EVENT_AFTER_WEATHER_CHANGE) y al entrar al campo con granizo/nieve
+// activo (EVENT_SWITCH_IN). El estado "rota" es un bit por slot que sobrevive a la salida del campo: se reutiliza
+// paradoxAbilityFlag de BattleFieldExt (nadie lo activa en este hack; se reinicia al empezar el combate), asi
+// BattleUpgrade no se recompila. Rompemoldes: lo ignora el motor (ABIL_ICE_FACE esta en la lista). Golpes
+// multiples: solo el primero (fisico) se absorbe.
 static void IceFaceMessage(ServerFlow * serverFlow, u32 pokemonSlot) {
     BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_ADD, pokemonSlot);
     HandlerParam_Message* message = (HandlerParam_Message*)BattleHandler_PushWork(serverFlow, EFFECT_MESSAGE, pokemonSlot);
@@ -25,23 +28,30 @@ extern "C" void HandlerIceFacePreventDamage(BattleEventItem * item, ServerFlow *
         return;
     if (BattleEventVar_GetValue(VAR_MOVE_CATEGORY) != CATEGORY_PHYSICAL)
         return;
-    if (*work)
+    if (BattleField_CheckParadoxAbilityFlag(pokemonSlot))
         return;   // la cara ya esta rota
 
-    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe no hace daño
+    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe no hace dano
     BattleEventVar_RewriteValue(VAR_GENERAL_USE_FLAG, 2);
-    *work = 1;
+    BattleField_SetParadoxAbilityFlag(pokemonSlot);
     IceFaceMessage(serverFlow, pokemonSlot);
 }
+// Cara rota y granizo/nieve activo: la repone
 extern "C" void HandlerIceFaceHailCheck(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
-    if (*work && ServerEvent_GetWeather(serverFlow) == WEATHER_HAIL) {
-        *work = 0;
+    if (BattleField_CheckParadoxAbilityFlag(pokemonSlot) && ServerEvent_GetWeather(serverFlow) == WEATHER_HAIL) {
+        BattleField_ResetParadoxAbilityFlag(pokemonSlot);
         IceFaceMessage(serverFlow, pokemonSlot);
     }
+}
+// Entrada al campo con granizo/nieve ya activo
+extern "C" void HandlerIceFaceSwitchIn(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
+    if (pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID))
+        HandlerIceFaceHailCheck(item, serverFlow, pokemonSlot, work);
 }
 BattleEventHandlerTableEntry IceFaceHandlers[]{
     {EVENT_CHECK_DAMAGE_TO_RECOVER, HandlerIceFacePreventDamage},
     {EVENT_AFTER_WEATHER_CHANGE, HandlerIceFaceHailCheck},
+    {EVENT_SWITCH_IN, HandlerIceFaceSwitchIn},
 };
 extern "C" BattleEventHandlerTableEntry * EventAddIceFace(u32 * handlerAmount) {
     *handlerAmount = ARRAY_COUNT(IceFaceHandlers);
