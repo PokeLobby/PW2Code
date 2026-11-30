@@ -1,15 +1,12 @@
-// Hack PokeLobby (streamers-serie-2#31): niveles de estadisticas en la pantalla tactil del menu principal
-// de combate (LUCHAR / BOLSA / POKEMON / HUIR).
+// Hack PokeLobby (streamers-serie-2#31): aviso de la ventana de estado en la pantalla tactil del menu
+// principal de combate (LUCHAR / BOLSA / POKEMON / HUIR).
 //
-// OBJ propios en el motor B (pantalla tactil), como el icono de Mega de BattleEngine.cpp: entradas de OAM
-// libres, teselas de VRAM de OBJ a cero y una paleta de OBJ sin usar, elegidas leyendo el estado real.
-// Dos bloques en la zona roja, entre las flechas de las esquinas:
-//   - TUYO (izquierda) y RIVAL (derecha), cada uno con cabecera;
-//   - una pastilla oscura de 56x8 por nivel distinto de cero: ATQ +6, DEF -1, A.ESP +2, D.ESP -1, VEL +2,
-//     PREC -1, EVA +1 (borde y valor verdes si sube, azules si baja).
-// Un bloque sin niveles no se pinta (ni su cabecera). El rival solo se enseña en individuales.
-// Tipo y estadisticas reales NO se pintan aqui (iran en la ventana de estado).
-// No toca la ficha del Pokemon (PartyPkm): solo lee el BattleMon que ya tiene el cliente.
+// Una sola pastilla "SELECT: ESTADO" arriba a la izquierda (OBJ propios en el motor B, como el icono de Mega de
+// BattleEngine.cpp: entradas de OAM libres, teselas de VRAM de OBJ a cero y una paleta de OBJ sin usar, elegidas
+// leyendo el estado real). Gris apagado si ningun Pokemon del campo tiene nada cambiado; resaltada (amarillo) si
+// alguno tiene algun nivel de estadistica distinto de cero, un tipo distinto del de su ficha o (los propios)
+// estadisticas distintas de la ficha. Se oculta mientras la ventana de estado esta abierta y al salir del menu.
+// No toca la ficha del Pokemon (PartyPkm): solo lee.
 //
 // Gancho: la llamada que consulta cada fotograma si se ha elegido algo en el menu principal
 // (BattleClient_ActionSelect_Root, estado 4, 0x21b3776 -> 0x21cf070).
@@ -29,23 +26,14 @@
 // Resultado de la eleccion del menu principal (0 = todavia nada); es la funcion original de la llamada
 // que se sustituye
 extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
-// Clima actual del campo (0 = ninguno); lo lee el icono de clima de la pantalla tactil
-extern "C" u32 BattleClient_GetWeather(BtlClientWk* client);
 
 // --- Ajustes de posicion (pantalla tactil, 256x192) --------------------------------------------
-// Flechas de las esquinas: x 0-15 / 240-255, y 23-38 y 129-144. Barra del reloj: y 0-14. El hexagono de
-// LUCHAR empieza en x ~83 (izquierda) y ~172 (derecha) a la altura y 80-90.
-#define PANEL_OWN_X 18     // bloque propio (56 de ancho: x 18-73)
-#define PANEL_RIVAL_X 182  // bloque rival (x 182-237)
-#define PANEL_Y 17         // primera fila, debajo de la barra del reloj
-#define PANEL_ROW_STEP 9   // 8 de alto + 1 de separacion
-// Icono de clima (OBJ del juego, x 209-249, y 20-53 en el savestate de la h10): con clima el bloque RIVAL
-// empieza justo debajo (3 px de margen); hasta 8 filas -> acaba en y 128, a la derecha de las Poke Balls
-#define PANEL_RIVAL_Y_WEATHER 56
-#define CHIP_W 56
-#define HEAD_W 40
+// Flechas de las esquinas: x 0-15 / 240-255, y 23-38 y 129-144. Barra del reloj: y 0-14. Icono de clima: x 209-249,
+// y 20-53. La pastilla (x 18-105, y 17-24) no toca ninguno.
+#define PANEL_X 18
+#define PANEL_Y 17
+#define PILL_W 88            // 11 teselas
 #define PANEL_READY_FRAMES 20
-#define PANEL_MAX_ITEMS 18 // 2 cabeceras + 14 pastillas (+ holgura)
 #define PANEL_MAX_OAM 64
 
 #define OBJB_OAM  0x07000400
@@ -62,22 +50,10 @@ extern "C" u32 BattleClient_GetWeather(BtlClientWk* client);
 // Indices de color de la paleta
 #define COL_NONE 0
 #define COL_BODY 1
-#define COL_WHITE 2
-#define COL_UP 3
-#define COL_DOWN 4
-#define COL_OWN 5
-#define COL_RIVAL 6
+#define COL_EDGE 2   // borde y texto: gris apagado o amarillo vivo segun el estado
 
-static const u16 panelPal[16] = {
-    0x0000, // 0 transparente
-    0x1863, // 1 cuerpo oscuro de la pastilla
-    0x7fff, // 2 blanco (etiqueta)
-    0x2bea, // 3 verde claro (sube)
-    0x7f4c, // 4 azul claro (baja)
-    0x7f90, // 5 cabecera TUYO (cian claro)
-    0x31df, // 6 cabecera RIVAL (salmon)
-    0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff, 0x7fff,
-};
+#define COL_EDGE_DIM 0x4a52
+#define COL_EDGE_LIT 0x03ff
 
 // --- Fuente 5x6 (bit 4 = columna izquierda) ----------------------------------------------------
 struct Glyph
@@ -149,94 +125,9 @@ static const Glyph* FindGlyph(char c)
     return nullptr;
 }
 
-// --- Contenido ----------------------------------------------------------------------------------
-// kind 0 = cabecera (side 0 TUYO, 1 RIVAL); kind 1 = pastilla de nivel (stat 0-6, level -6..+6)
-struct Item
-{
-    u8 kind;
-    u8 side;
-    u8 stat;
-    s8 level;
-};
-
-static Item items[PANEL_MAX_ITEMS];
-static u32 itemCount = 0;
-
-static const char* const statNames[7] = {"ATQ", "DEF", "A.ESP", "D.ESP", "VEL", "PREC", "EVA"};
-
-static void AddItem(u8 kind, u8 side, u8 stat, int level)
-{
-    if (itemCount >= PANEL_MAX_ITEMS)
-        return;
-    Item* it = &items[itemCount++];
-    it->kind = kind;
-    it->side = side;
-    it->stat = stat;
-    it->level = (s8)level;
-}
-
-// Un bloque: cabecera + una pastilla por nivel distinto de cero. Sin niveles no se pinta nada.
-static void AddSide(u8 side, BattleMon* mon)
-{
-    if (!mon)
-        return;
-    const StatStageParam* st = &mon->statStageParam;
-    const u8 stages[7] = {st->AttackStage, st->DefenseStage, st->SpAttackStage, st->SpDefenseStage,
-                          st->SpeedStage,  st->AccuracyStage, st->EvasionStage};
-    bool any = false;
-    for (u32 i = 0; i < 7; ++i)
-        if (stages[i] != 6)
-            any = true;
-    if (!any)
-        return;
-    AddItem(0, side, 0, 0);
-    for (u32 i = 0; i < 7; ++i)
-    {
-        int level = (int)stages[i] - 6;   // 6 = sin cambio
-        if (level == 0)
-            continue;
-        if (level > 6) level = 6;
-        if (level < -6) level = -6;
-        AddItem(1, side, (u8)i, level);
-    }
-}
-
-// Pokemon rival del cliente: en individuales es el unico Pokemon enemigo en el campo.
-// PokeCon.activeBattleMon se indexa por id de Pokemon (jugador 0-5, rival 12-17...); un id esta en el
-// campo si MainModule_PokeIDToPokePos devuelve una posicion < 6. En dobles (mas de un rival en el campo)
-// no se enseña ninguno: no se sabe cual esta apuntando el jugador.
-static BattleMon* FindRival(BtlvCore* core)
-{
-    BattleMon* own = core->activeMon;
-    if (!own || !core->pokeCon || !core->mainModule)
-        return nullptr;
-    u32 ownId = BattleMon_GetID(own);
-    BattleMon* found = nullptr;
-    u32 count = 0;
-    for (u32 id = 0; id < 24; ++id)
-    {
-        if (MainModule_IsAllyMonID(ownId, id))
-            continue;
-        BattleMon* m = core->pokeCon->activeBattleMon[id];
-        if (!m)
-            continue;
-        if (MainModule_PokeIDToPokePos(core->mainModule, core->pokeCon, id) >= 6)
-            continue;
-        found = m;
-        ++count;
-    }
-    return count == 1 ? found : nullptr;
-}
-
-static void CollectItems(BtlvCore* core)
-{
-    itemCount = 0;
-    AddSide(0, core->activeMon);
-    AddSide(1, FindRival(core));
-}
-
-// --- Dibujo de una pastilla en un lienzo de 64x8 --------------------------------------------------
-static void DrawText(u8 (*px)[64], u32 x, const char* text, u8 color)
+// --- Dibujo de la pastilla en un lienzo de 96x8 ----------------------------------------------------
+#define CANVAS_W 96
+static void DrawText(u8 (*px)[CANVAS_W], u32 x, const char* text, u8 color)
 {
     for (; *text; ++text)
     {
@@ -265,58 +156,34 @@ static u32 TextWidth(const char* text)
     return w;
 }
 
-static u32 ItemWidth(const Item* it) { return it->kind == 0 ? HEAD_W : CHIP_W; }
-
-static void DrawItem(u8 (*px)[64], const Item* it)
+static void DrawPill(u8 (*px)[CANVAS_W])
 {
-    u32 w = ItemWidth(it);
-    u8 accent;
-    if (it->kind == 0)
-        accent = it->side ? COL_RIVAL : COL_OWN;
-    else
-        accent = it->level > 0 ? COL_UP : COL_DOWN;
-
+    const char* label = "SELECT: ESTADO";
     for (u32 y = 0; y < 8; ++y)
-        for (u32 x = 0; x < 64; ++x)
+        for (u32 x = 0; x < CANVAS_W; ++x)
         {
             u8 c = COL_NONE;
-            if (x < w)
+            if (x < PILL_W)
             {
-                bool corner = (y == 0 || y == 7) && (x == 0 || x == w - 1);
+                bool corner = (y == 0 || y == 7) && (x == 0 || x == PILL_W - 1);
                 if (!corner)
-                    c = (x < 2 || x >= w - 2) ? accent : COL_BODY;
+                    c = (y == 0 || y == 7 || x == 0 || x == PILL_W - 1) ? COL_EDGE : COL_BODY;
             }
             px[y][x] = c;
         }
-
-    if (it->kind == 0)
-    {
-        DrawText(px, 5, it->side ? "RIVAL" : "TUYO", accent);
-        return;
-    }
-    DrawText(px, 4, statNames[it->stat], COL_WHITE);
-    char value[3] = {it->level > 0 ? '+' : '-', (char)('0' + (it->level > 0 ? it->level : -it->level)), 0};
-    DrawText(px, w - 4 - TextWidth(value), value, accent);
+    DrawText(px, (PILL_W - TextWidth(label)) / 2, label, COL_EDGE);
 }
 
 // --- Reserva de OAM, teselas y paleta ----------------------------------------------------------
 static u8 panelShown = 0;       // 1 mientras hay OBJ nuestros en la OAM
+static u8 panelLit = 0;         // estado con el que se dibujo (0 apagada, 1 resaltada)
 static u8 panelWarm = 0;        // fotogramas seguidos con el menu listo
 static u32 panelPalSlot = 15;
-static u32 panelRivalY = PANEL_Y;          // el bloque RIVAL baja bajo el icono de clima
-static u32 panelDrawnCount = 0xffffffff;   // numero de elementos que habia al construir
-static u32 panelShownItems = 0;            // elementos con sitio reservado y dibujados (prefijo)
-static Item panelDrawn[PANEL_MAX_ITEMS];
 
-#define PIECES_MAX 3
-struct Placed
-{
-    u8 pieces;
-    u8 oam[PIECES_MAX];
-    u16 tile[PIECES_MAX];
-    u8 tiles[PIECES_MAX];   // teselas de cada pieza (4, 2, 1)
-};
-static Placed placed[PANEL_MAX_ITEMS];
+#define PIECES 4
+static const u8 pieceTiles[PIECES] = {4, 4, 2, 1};   // 11 teselas = 88 px
+static u8 pieceOam[PIECES];
+static u16 pieceTile[PIECES];
 
 static inline u16 PanelOamRead(u32 idx, u32 k) { return *(volatile u16*)(OBJB_OAM + idx * 8 + k * 2); }
 
@@ -337,7 +204,6 @@ static void PanelOamWrite(u32 idx, u16 a0, u16 a1, u16 a2)
 static u8 tileFree[OBJB_TILES];
 static u32 oamFree[PANEL_MAX_OAM];
 static u32 oamFreeCount = 0;
-static u32 oamFreeUsed = 0;
 
 static bool PanelPick()
 {
@@ -357,7 +223,6 @@ static bool PanelPick()
         tileFree[i] = 1;
     u32 usedPal = 0;
     oamFreeCount = 0;
-    oamFreeUsed = 0;
     for (int e = 127; e >= 0; --e)
     {
         u16 a0 = PanelOamRead(e, 0);
@@ -382,7 +247,7 @@ static bool PanelPick()
         for (u32 t = 0; t < tiles && start + t < OBJB_TILES; ++t)
             tileFree[start + t] = 0;
     }
-    if (oamFreeCount == 0)
+    if (oamFreeCount < PIECES)
         return false;
 
     // Una tesela solo es libre si esta a cero (nadie la usa aunque su OBJ este aparcado)
@@ -433,29 +298,20 @@ static int AllocTiles(u32 n)
     return -1;
 }
 
-// Pone en la OAM (hardware y buffer del gestor) las piezas del elemento i: 32x8 + 16x8 + 8x8
-// (la cabecera, 32x8 + 8x8)
-static void PanelOamPut(u32 i)
+// Pone en la OAM (hardware y buffer del gestor) las piezas de la pastilla: 32x8 + 32x8 + 16x8 + 8x8
+static void PanelOamPut()
 {
-    const Item* it = &panelDrawn[i];
-    const Placed* pl = &placed[i];
-    // Posicion: bloque segun el lado, fila segun el orden dentro del bloque
-    u32 row = 0;
-    for (u32 j = 0; j < i; ++j)
-        if (panelDrawn[j].side == it->side)
-            ++row;
-    u32 x = it->side ? PANEL_RIVAL_X : PANEL_OWN_X;
-    u32 y = (it->side ? panelRivalY : PANEL_Y) + row * PANEL_ROW_STEP;
-    for (u32 k = 0; k < pl->pieces; ++k)
+    u32 x = PANEL_X;
+    for (u32 k = 0; k < PIECES; ++k)
     {
         // forma/tamano por numero de teselas: 4 = 32x8 (forma 1, tam 1), 2 = 16x8 (1, 0), 1 = 8x8 (0, 0)
-        u32 tn = pl->tiles[k];
+        u32 tn = pieceTiles[k];
         u32 shape = tn == 1 ? 0 : 1;
         u32 size = tn == 4 ? 1 : 0;
-        PanelOamWrite(pl->oam[k],
-                     (u16)((y & 0xff) | (shape << 14)),
+        PanelOamWrite(pieceOam[k],
+                     (u16)((PANEL_Y & 0xff) | (shape << 14)),
                      (u16)((x & 0x1ff) | (size << 14)),
-                     (u16)((pl->tile[k] & 0x3ff) | (panelPalSlot << 12)));
+                     (u16)((pieceTile[k] & 0x3ff) | (panelPalSlot << 12)));
         x += tn * 8;
     }
 }
@@ -464,27 +320,19 @@ static void PanelClear()
 {
     if (!panelShown)
         return;
-    for (u32 i = 0; i < panelShownItems; ++i)
-        for (u32 k = 0; k < placed[i].pieces; ++k)
-        {
-            PanelOamWrite(placed[i].oam[k], 0x0200, 0, 0);
-            // Deja las teselas a cero: vuelven a estar libres para el icono de Mega y el propio juego
-            volatile u32* v = (volatile u32*)(OBJB_VRAM + placed[i].tile[k] * 32);
-            for (u32 w = 0; w < (u32)placed[i].tiles[k] * 8; ++w)
-                v[w] = 0;
-        }
+    for (u32 k = 0; k < PIECES; ++k)
+    {
+        PanelOamWrite(pieceOam[k], 0x0200, 0, 0);
+        // Deja las teselas a cero: vuelven a estar libres para el icono de Mega y el propio juego
+        volatile u32* v = (volatile u32*)(OBJB_VRAM + pieceTile[k] * 32);
+        for (u32 w = 0; w < (u32)pieceTiles[k] * 8; ++w)
+            v[w] = 0;
+    }
     panelShown = 0;
-    panelShownItems = 0;
-    panelDrawnCount = 0xffffffff;
-}
-
-static bool ItemsEqual(const Item* a, const Item* b)
-{
-    return a->kind == b->kind && a->side == b->side && a->stat == b->stat && a->level == b->level;
 }
 
 // Escribe en VRAM tn teselas desde la columna col (en teselas) del lienzo
-static void WriteTiles(u32 tile, const u8 (*px)[64], u32 col, u32 tn)
+static void WriteTiles(u32 tile, const u8 (*px)[CANVAS_W], u32 col, u32 tn)
 {
     for (u32 t = 0; t < tn; ++t)
     {
@@ -499,56 +347,39 @@ static void WriteTiles(u32 tile, const u8 (*px)[64], u32 col, u32 tn)
     }
 }
 
-static void PanelBuild()
+static void PanelBuild(bool lit)
 {
     if (!PanelPick())
         return;
-    volatile u16* p = (volatile u16*)(OBJB_PAL + panelPalSlot * 32);
-    for (u32 i = 0; i < 16; ++i)
-        if (p[i] != panelPal[i])
-            p[i] = panelPal[i];
-
-    static const u8 chipTiles[3] = {4, 2, 1};   // 56 de ancho
-    static const u8 headTiles[2] = {4, 1};      // 40 de ancho
-    u32 n = 0;
-    for (u32 i = 0; i < itemCount; ++i)
+    int tile[PIECES];
+    for (u32 k = 0; k < PIECES; ++k)
     {
-        bool head = items[i].kind == 0;
-        u32 npieces = head ? 2 : 3;
-        u32 piece[PIECES_MAX];
-        bool ok = (oamFreeUsed + npieces <= oamFreeCount);
-        for (u32 k = 0; ok && k < npieces; ++k)
-        {
-            int t = AllocTiles(head ? headTiles[k] : chipTiles[k]);
-            if (t < 0)
-                ok = false;
-            else
-                piece[k] = (u32)t;
-        }
-        if (!ok)
-            break;   // no cabe: lo que falte no se enseña (primero se pierde el final del rival)
-
-        u8 px[8][64];
-        DrawItem(px, &items[i]);
-        Placed* pl = &placed[i];
-        pl->pieces = (u8)npieces;
-        u32 col = 0;
-        for (u32 k = 0; k < npieces; ++k)
-        {
-            u32 tn = head ? headTiles[k] : chipTiles[k];
-            pl->oam[k] = (u8)oamFree[oamFreeUsed++];
-            pl->tile[k] = (u16)piece[k];
-            pl->tiles[k] = (u8)tn;
-            WriteTiles(piece[k], px, col, tn);
-            col += tn;
-        }
-        panelDrawn[i] = items[i];
-        n = i + 1;
+        tile[k] = AllocTiles(pieceTiles[k]);
+        if (tile[k] < 0)
+            return;   // no cabe: no se enseña
     }
-    panelDrawnCount = itemCount;
-    panelShownItems = n;
-    panelShown = n ? 1 : 0;
+    u16 pal[3] = {0x0000, 0x1863, (u16)(lit ? COL_EDGE_LIT : COL_EDGE_DIM)};
+    volatile u16* p = (volatile u16*)(OBJB_PAL + panelPalSlot * 32);
+    for (u32 i = 0; i < 3; ++i)
+        if (p[i] != pal[i])
+            p[i] = pal[i];
+
+    u8 px[8][CANVAS_W];
+    DrawPill(px);
+    u32 col = 0;
+    for (u32 k = 0; k < PIECES; ++k)
+    {
+        pieceOam[k] = (u8)oamFree[k];
+        pieceTile[k] = (u16)tile[k];
+        WriteTiles((u32)tile[k], px, col, pieceTiles[k]);
+        col += pieceTiles[k];
+    }
+    panelLit = lit ? 1 : 0;
+    panelShown = 1;
 }
+
+// Hay algo cambiado en algun Pokemon del campo (definida mas abajo, usa la lista de la ventana)
+static bool StatusChanged(BtlvCore* core);
 
 static void PanelUpdate(BtlvCore* core)
 {
@@ -557,28 +388,16 @@ static void PanelUpdate(BtlvCore* core)
         PanelClear();
         return;
     }
-    panelRivalY = (core->client && BattleClient_GetWeather(core->client) != 0) ? PANEL_RIVAL_Y_WEATHER : PANEL_Y;
-    CollectItems(core);
-    if (itemCount == 0)
-    {
+    bool lit = StatusChanged(core);
+    if (panelShown && panelLit != (lit ? 1 : 0))
         PanelClear();
-        return;
-    }
-    bool same = (panelShown && panelDrawnCount == itemCount);
-    for (u32 i = 0; same && i < panelShownItems; ++i)
-        if (!ItemsEqual(&items[i], &panelDrawn[i]))
-            same = false;
-    if (!same)
-    {
-        PanelClear();
-        PanelBuild();
-    }
+    if (!panelShown)
+        PanelBuild(lit);
     // El gestor de OAM del juego vacia su buffer (y con el la OAM) cada fotograma: lo que se escribio
     // una vez desaparece (savestate de la h7). Hay que volver a poner las entradas en cada llamada,
     // como el icono de Mega.
     if (panelShown)
-        for (u32 i = 0; i < panelShownItems; ++i)
-            PanelOamPut(i);
+        PanelOamPut();
 }
 
 // =================================================================================================
@@ -1133,6 +952,61 @@ static void WinBuildList(BtlvCore* core)
         }
 }
 
+// Algun Pokemon del campo con niveles de estadistica, tipos distintos de la ficha o (los propios) estadisticas
+// distintas de la ficha: lo mismo que ensena la ventana de estado. Los niveles se miran cada fotograma (solo leen el
+// BattleMon); la comparacion con la ficha (PokeParty_GetParam, que descifra la ficha y para los tipos consulta
+// los datos de la especie) se hace una vez cada STATUS_CHECK_FRAMES y se recuerda el resultado.
+#define STATUS_CHECK_FRAMES 30
+static u8 fichaTimer = 0;      // 0 = comparar con la ficha en esta llamada
+static u8 fichaChanged = 0;
+
+static bool FichaDiffers()
+{
+    for (u32 i = 0; i < winCount; ++i)
+    {
+        BattleMon* m = winMons[i];
+        PartyPkm* src = BattleMon_GetSrcData(m);
+        if (!src)
+            continue;
+        u32 a0 = PokeParty_GetParam(src, PF_Type1, nullptr);
+        u32 a1 = PokeParty_GetParam(src, PF_Type2, nullptr);
+        u32 b0 = m->type[0], b1 = m->type[1];
+        if (a1 == a0 || a1 > 17) a1 = 0xff;   // un solo tipo (o segundo tipo sin valor)
+        if (b1 == b0 || b1 > 17) b1 = 0xff;
+        if (!((a0 == b0 && a1 == b1) || (a0 == b1 && a1 == b0)))
+            return true;
+        if (winOwnFlag[i] &&
+            (PokeParty_GetParam(src, PF_ATK, nullptr) != m->attack || PokeParty_GetParam(src, PF_DEF, nullptr) != m->defense ||
+             PokeParty_GetParam(src, PF_SPA, nullptr) != m->specialAttack ||
+             PokeParty_GetParam(src, PF_SPD, nullptr) != m->specialDefense ||
+             PokeParty_GetParam(src, PF_SPE, nullptr) != m->speed))
+            return true;
+    }
+    return false;
+}
+
+static bool StatusChanged(BtlvCore* core)
+{
+    if (!core->activeMon || !core->pokeCon || !core->mainModule)
+        return false;
+    WinBuildList(core);
+    for (u32 i = 0; i < winCount; ++i)
+    {
+        const StatStageParam* st = &winMons[i]->statStageParam;
+        if (st->AttackStage != 6 || st->DefenseStage != 6 || st->SpAttackStage != 6 || st->SpDefenseStage != 6 ||
+            st->SpeedStage != 6 || st->AccuracyStage != 6 || st->EvasionStage != 6)
+            return true;
+    }
+    if (fichaTimer == 0)
+    {
+        fichaChanged = FichaDiffers() ? 1 : 0;
+        fichaTimer = STATUS_CHECK_FRAMES;
+    }
+    else
+        --fichaTimer;
+    return fichaChanged != 0;
+}
+
 static void WinOpen(BtlvCore* core)
 {
     if (!core->activeMon || !core->pokeCon || !core->mainModule)
@@ -1144,7 +1018,7 @@ static void WinOpen(BtlvCore* core)
         !WinRangeZero(WIN_MAP_OFF, 24 * 32 * 2))
         return;                       // la VRAM necesaria no esta libre: no se abre
     WinBuildList(core);
-    PanelClear();                     // fuera las pastillas siempre visibles mientras dure
+    PanelClear();                     // fuera el aviso mientras dure
     panelWarm = 0;
     winSavedDispcnt = dispcnt;
     winSavedBg2cnt = *(volatile u16*)ENGB_BG2CNT;
@@ -1210,6 +1084,7 @@ extern "C" void StatPanelHide()
     WinClose();
     PanelClear();
     panelWarm = 0;
+    fichaTimer = 0;
 }
 
 // Sustituye a la llamada de consulta del menu principal (cada fotograma mientras espera una eleccion)
