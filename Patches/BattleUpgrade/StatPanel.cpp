@@ -26,8 +26,8 @@
 extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
 
 // --- Ajustes de posicion (pantalla tactil, 256x192) --------------------------------------------
-#define PANEL_X 4          // x de la primera ficha
-#define PANEL_Y 2          // y de la primera fila
+#define PANEL_X 20         // x de la primera ficha (a la derecha de la flecha de la esquina, que ocupa x 0-15 y 23-38)
+#define PANEL_Y 17         // y de la primera fila (debajo de la barra del reloj, que acaba en y ~14, sobre la franja roja)
 #define PANEL_ROW_STEP 9   // separacion entre filas
 #define PANEL_COL_STEP 34  // separacion entre fichas (32 de ancho + 2)
 #define PANEL_COLS 5       // fichas por fila (5 * 34 = hasta x = 174, deja libre la esquina del icono de clima)
@@ -378,6 +378,20 @@ static void RenderChip(volatile u32* dst, const Chip* chip)
         dst[i] = words[i];
 }
 
+// Pone en la OAM (hardware y buffer del gestor) la ficha i: 32x8, 16 colores, prioridad 0
+static void PanelOamPut(u32 i)
+{
+    u32 addr = panelBlock[i / 4] + (i % 4) * 128;
+    u32 col = i % PANEL_COLS;
+    u32 row = i / PANEL_COLS;
+    u32 x = PANEL_X + col * PANEL_COL_STEP;
+    u32 y = PANEL_Y + row * PANEL_ROW_STEP;
+    PanelOamWrite(panelOam[i],
+                 (u16)((y & 0xff) | (1 << 14)),
+                 (u16)((x & 0x1ff) | (1 << 14)),
+                 (u16)(((addr >> panelTileShift) & 0x3ff) | (panelPalSlot << 12)));
+}
+
 static void PanelHide()
 {
     if (!panelShown)
@@ -431,7 +445,14 @@ static void PanelUpdate(BattleMon* mon)
         if (!ChipsEqual(&chips[i], &panelDrawn[i]))
             same = false;
     if (same)
+    {
+        // El gestor de OAM del juego vacia su buffer (y con el la OAM) cada fotograma: lo que se
+        // escribio una vez desaparece (savestate de la h7: panelShown = 1, teselas y paleta intactas,
+        // OAM 124-127 a y = 192). Hay que volver a poner las entradas en cada llamada, como el icono de Mega.
+        for (u32 i = 0; i < n; ++i)
+            PanelOamPut(i);
         return;
+    }
 
     // Paleta y teselas de las fichas
     volatile u16* p = (volatile u16*)(OBJB_PAL + panelPalSlot * 32);
@@ -443,15 +464,7 @@ static void PanelUpdate(BattleMon* mon)
         u32 addr = panelBlock[i / 4] + (i % 4) * 128;
         RenderChip((volatile u32*)(OBJB_VRAM + addr), &chips[i]);
         panelDrawn[i] = chips[i];
-        u32 col = i % PANEL_COLS;
-        u32 row = i / PANEL_COLS;
-        u32 x = PANEL_X + col * PANEL_COL_STEP;
-        u32 y = PANEL_Y + row * PANEL_ROW_STEP;
-        // 32x8 (forma horizontal 1, tamano 1), 16 colores, prioridad 0
-        PanelOamWrite(panelOam[i],
-                     (u16)((y & 0xff) | (1 << 14)),
-                     (u16)((x & 0x1ff) | (1 << 14)),
-                     (u16)(((addr >> panelTileShift) & 0x3ff) | (panelPalSlot << 12)));
+        PanelOamPut(i);
     }
     // Fichas que ya no hacen falta
     for (u32 i = n; i < panelCap; ++i)
