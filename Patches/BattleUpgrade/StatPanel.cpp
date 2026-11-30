@@ -3,10 +3,12 @@
 //
 // Una sola pastilla "SELECT: ESTADO" arriba a la izquierda (OBJ propios en el motor B, como el icono de Mega de
 // BattleEngine.cpp: entradas de OAM libres, teselas de VRAM de OBJ a cero y una paleta de OBJ sin usar, elegidas
-// leyendo el estado real). Gris apagado si ningun Pokemon del campo tiene nada cambiado; resaltada (amarillo) si
-// alguno tiene algun nivel de estadistica distinto de cero, un tipo distinto del de su ficha o (los propios)
-// estadisticas distintas de la ficha. Se oculta mientras la ventana de estado esta abierta y al salir del menu.
-// No toca la ficha del Pokemon (PartyPkm): solo lee.
+// leyendo el estado real). Texto claro sobre pastilla oscura con borde, siempre legible. Texto y borde blancos si
+// todos los niveles de estadistica de todos los Pokemon del campo estan a cero; amarillos si alguno no lo esta
+// (los tipos y las estadisticas contra la ficha se ven dentro de la ventana, no aqui). Se pinta UNA vez al
+// aparecer (teselas y OAM elegidas una sola vez): cada fotograma solo se repone la OAM, y el cambio de color es
+// solo un cambio de paleta cuando el estado cambia de verdad. Se oculta mientras la ventana de estado esta
+// abierta y al salir del menu. No toca la ficha del Pokemon (PartyPkm).
 //
 // Gancho: la llamada que consulta cada fotograma si se ha elegido algo en el menu principal
 // (BattleClient_ActionSelect_Root, estado 4, 0x21b3776 -> 0x21cf070).
@@ -50,10 +52,12 @@ extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
 // Indices de color de la paleta
 #define COL_NONE 0
 #define COL_BODY 1
-#define COL_EDGE 2   // borde y texto: gris apagado o amarillo vivo segun el estado
+#define COL_EDGE 2   // borde
+#define COL_TEXT 3   // texto
 
-#define COL_EDGE_DIM 0x4a52
-#define COL_EDGE_LIT 0x03ff
+#define COL_BODY_RGB 0x1863
+#define COL_NORMAL_RGB 0x7fff   // blanco: ningun nivel cambiado
+#define COL_LIT_RGB 0x03ff      // amarillo: algun nivel cambiado
 
 // --- Fuente 5x6 (bit 4 = columna izquierda) ----------------------------------------------------
 struct Glyph
@@ -171,12 +175,12 @@ static void DrawPill(u8 (*px)[CANVAS_W])
             }
             px[y][x] = c;
         }
-    DrawText(px, (PILL_W - TextWidth(label)) / 2, label, COL_EDGE);
+    DrawText(px, (PILL_W - TextWidth(label)) / 2, label, COL_TEXT);
 }
 
 // --- Reserva de OAM, teselas y paleta ----------------------------------------------------------
 static u8 panelShown = 0;       // 1 mientras hay OBJ nuestros en la OAM
-static u8 panelLit = 0;         // estado con el que se dibujo (0 apagada, 1 resaltada)
+static u8 panelLit = 0;         // color actual de la paleta (0 blanco, 1 amarillo)
 static u8 panelWarm = 0;        // fotogramas seguidos con el menu listo
 static u32 panelPalSlot = 15;
 
@@ -347,6 +351,18 @@ static void WriteTiles(u32 tile, const u8 (*px)[CANVAS_W], u32 col, u32 tn)
     }
 }
 
+// Paleta de la pastilla; solo escribe lo que difiere (al aparecer y cuando el estado cambia de verdad)
+static void PanelSetPal(bool lit)
+{
+    u16 c = lit ? COL_LIT_RGB : COL_NORMAL_RGB;
+    u16 pal[4] = {0x0000, COL_BODY_RGB, c, c};
+    volatile u16* p = (volatile u16*)(OBJB_PAL + panelPalSlot * 32);
+    for (u32 i = 0; i < 4; ++i)
+        if (p[i] != pal[i])
+            p[i] = pal[i];
+    panelLit = lit ? 1 : 0;
+}
+
 static void PanelBuild(bool lit)
 {
     if (!PanelPick())
@@ -358,11 +374,7 @@ static void PanelBuild(bool lit)
         if (tile[k] < 0)
             return;   // no cabe: no se enseña
     }
-    u16 pal[3] = {0x0000, 0x1863, (u16)(lit ? COL_EDGE_LIT : COL_EDGE_DIM)};
-    volatile u16* p = (volatile u16*)(OBJB_PAL + panelPalSlot * 32);
-    for (u32 i = 0; i < 3; ++i)
-        if (p[i] != pal[i])
-            p[i] = pal[i];
+    PanelSetPal(lit);
 
     u8 px[8][CANVAS_W];
     DrawPill(px);
@@ -374,12 +386,11 @@ static void PanelBuild(bool lit)
         WriteTiles((u32)tile[k], px, col, pieceTiles[k]);
         col += pieceTiles[k];
     }
-    panelLit = lit ? 1 : 0;
     panelShown = 1;
 }
 
-// Hay algo cambiado en algun Pokemon del campo (definida mas abajo, usa la lista de la ventana)
-static bool StatusChanged(BtlvCore* core);
+// Algun nivel de estadistica distinto de cero en algun Pokemon del campo (definida mas abajo, usa la lista de la ventana)
+static bool LevelsChanged(BtlvCore* core);
 
 static void PanelUpdate(BtlvCore* core)
 {
@@ -388,11 +399,11 @@ static void PanelUpdate(BtlvCore* core)
         PanelClear();
         return;
     }
-    bool lit = StatusChanged(core);
-    if (panelShown && panelLit != (lit ? 1 : 0))
-        PanelClear();
+    bool lit = LevelsChanged(core);
     if (!panelShown)
-        PanelBuild(lit);
+        PanelBuild(lit);       // una sola vez al aparecer
+    else
+        PanelSetPal(lit);      // solo la paleta, y solo si el color cambia
     // El gestor de OAM del juego vacia su buffer (y con el la OAM) cada fotograma: lo que se escribio
     // una vez desaparece (savestate de la h7). Hay que volver a poner las entradas en cada llamada,
     // como el icono de Mega.
@@ -952,40 +963,9 @@ static void WinBuildList(BtlvCore* core)
         }
 }
 
-// Algun Pokemon del campo con niveles de estadistica, tipos distintos de la ficha o (los propios) estadisticas
-// distintas de la ficha: lo mismo que ensena la ventana de estado. Los niveles se miran cada fotograma (solo leen el
-// BattleMon); la comparacion con la ficha (PokeParty_GetParam, que descifra la ficha y para los tipos consulta
-// los datos de la especie) se hace una vez cada STATUS_CHECK_FRAMES y se recuerda el resultado.
-#define STATUS_CHECK_FRAMES 30
-static u8 fichaTimer = 0;      // 0 = comparar con la ficha en esta llamada
-static u8 fichaChanged = 0;
-
-static bool FichaDiffers()
-{
-    for (u32 i = 0; i < winCount; ++i)
-    {
-        BattleMon* m = winMons[i];
-        PartyPkm* src = BattleMon_GetSrcData(m);
-        if (!src)
-            continue;
-        u32 a0 = PokeParty_GetParam(src, PF_Type1, nullptr);
-        u32 a1 = PokeParty_GetParam(src, PF_Type2, nullptr);
-        u32 b0 = m->type[0], b1 = m->type[1];
-        if (a1 == a0 || a1 > 17) a1 = 0xff;   // un solo tipo (o segundo tipo sin valor)
-        if (b1 == b0 || b1 > 17) b1 = 0xff;
-        if (!((a0 == b0 && a1 == b1) || (a0 == b1 && a1 == b0)))
-            return true;
-        if (winOwnFlag[i] &&
-            (PokeParty_GetParam(src, PF_ATK, nullptr) != m->attack || PokeParty_GetParam(src, PF_DEF, nullptr) != m->defense ||
-             PokeParty_GetParam(src, PF_SPA, nullptr) != m->specialAttack ||
-             PokeParty_GetParam(src, PF_SPD, nullptr) != m->specialDefense ||
-             PokeParty_GetParam(src, PF_SPE, nullptr) != m->speed))
-            return true;
-    }
-    return false;
-}
-
-static bool StatusChanged(BtlvCore* core)
+// Algun Pokemon del campo con algun nivel de estadistica distinto de cero (solo lee los BattleMon; sin
+// comparar con la ficha: eso se ve dentro de la ventana).
+static bool LevelsChanged(BtlvCore* core)
 {
     if (!core->activeMon || !core->pokeCon || !core->mainModule)
         return false;
@@ -997,14 +977,7 @@ static bool StatusChanged(BtlvCore* core)
             st->SpeedStage != 6 || st->AccuracyStage != 6 || st->EvasionStage != 6)
             return true;
     }
-    if (fichaTimer == 0)
-    {
-        fichaChanged = FichaDiffers() ? 1 : 0;
-        fichaTimer = STATUS_CHECK_FRAMES;
-    }
-    else
-        --fichaTimer;
-    return fichaChanged != 0;
+    return false;
 }
 
 static void WinOpen(BtlvCore* core)
@@ -1084,7 +1057,6 @@ extern "C" void StatPanelHide()
     WinClose();
     PanelClear();
     panelWarm = 0;
-    fichaTimer = 0;
 }
 
 // Sustituye a la llamada de consulta del menu principal (cada fotograma mientras espera una eleccion)
