@@ -31,7 +31,7 @@ extern "C" u32 BattleViewCmd_UI_SelectAction_Poll(BtlvCore* btlCore);
 
 // --- Ajustes de posicion (pantalla tactil, 256x192) --------------------------------------------
 // Flechas de las esquinas: x 0-15 / 240-255, y 23-38 y 129-144. Barra del reloj: y 0-14. Icono de clima: x 209-249,
-// y 20-53. La pastilla (x 18-105, y 17-24) no toca ninguno.
+// y 20-53. La pastilla (x 18-105, y 17-26) no toca ninguno.
 #define PANEL_X 18
 #define PANEL_Y 17
 #define PILL_W 88            // 11 teselas
@@ -129,8 +129,10 @@ static const Glyph* FindGlyph(char c)
     return nullptr;
 }
 
-// --- Dibujo de la pastilla en un lienzo de 96x8 ----------------------------------------------------
+// --- Dibujo de la pastilla en un lienzo de 96x16 ----------------------------------------------------
 #define CANVAS_W 96
+#define CANVAS_H 16
+#define PILL_H 10            // borde 1 + hueco 1 + texto 6 + hueco 1 + borde 1: el texto NO toca el borde
 static void DrawText(u8 (*px)[CANVAS_W], u32 x, const char* text, u8 color)
 {
     for (; *text; ++text)
@@ -144,7 +146,7 @@ static void DrawText(u8 (*px)[CANVAS_W], u32 x, const char* text, u8 color)
         for (u32 y = 0; y < 6; ++y)
             for (u32 b = 0; b < 5; ++b)
                 if (g->rows[y] & (0x10 >> b))
-                    px[y + 1][x + b] = color;
+                    px[y + 2][x + b] = color;
         x += g->w;
     }
 }
@@ -163,15 +165,15 @@ static u32 TextWidth(const char* text)
 static void DrawPill(u8 (*px)[CANVAS_W])
 {
     const char* label = "SELECT: ESTADO";
-    for (u32 y = 0; y < 8; ++y)
+    for (u32 y = 0; y < CANVAS_H; ++y)
         for (u32 x = 0; x < CANVAS_W; ++x)
         {
             u8 c = COL_NONE;
-            if (x < PILL_W)
+            if (x < PILL_W && y < PILL_H)
             {
-                bool corner = (y == 0 || y == 7) && (x == 0 || x == PILL_W - 1);
+                bool corner = (y == 0 || y == PILL_H - 1) && (x == 0 || x == PILL_W - 1);
                 if (!corner)
-                    c = (y == 0 || y == 7 || x == 0 || x == PILL_W - 1) ? COL_EDGE : COL_BODY;
+                    c = (y == 0 || y == PILL_H - 1 || x == 0 || x == PILL_W - 1) ? COL_EDGE : COL_BODY;
             }
             px[y][x] = c;
         }
@@ -185,7 +187,7 @@ static u8 panelWarm = 0;        // fotogramas seguidos con el menu listo
 static u32 panelPalSlot = 15;
 
 #define PIECES 4
-static const u8 pieceTiles[PIECES] = {4, 4, 2, 1};   // 11 teselas = 88 px
+static const u8 pieceTiles[PIECES] = {4, 4, 2, 1};   // anchos en teselas: 11 = 88 px; cada pieza mide 2 teselas de alto (16 px)
 static u8 pieceOam[PIECES];
 static u16 pieceTile[PIECES];
 
@@ -302,16 +304,17 @@ static int AllocTiles(u32 n)
     return -1;
 }
 
-// Pone en la OAM (hardware y buffer del gestor) las piezas de la pastilla: 32x8 + 32x8 + 16x8 + 8x8
+// Pone en la OAM (hardware y buffer del gestor) las piezas de la pastilla: 32x16 + 32x16 + 16x16 + 8x16
 static void PanelOamPut()
 {
     u32 x = PANEL_X;
     for (u32 k = 0; k < PIECES; ++k)
     {
-        // forma/tamano por numero de teselas: 4 = 32x8 (forma 1, tam 1), 2 = 16x8 (1, 0), 1 = 8x8 (0, 0)
+        // forma/tamano por ancho en teselas: 4 = 32x16 (forma 1 ancha, tam 2), 2 = 16x16 (forma 0, tam 1),
+        // 1 = 8x16 (forma 2 alta, tam 0)
         u32 tn = pieceTiles[k];
-        u32 shape = tn == 1 ? 0 : 1;
-        u32 size = tn == 4 ? 1 : 0;
+        u32 shape = tn == 4 ? 1 : (tn == 2 ? 0 : 2);
+        u32 size = tn == 4 ? 2 : (tn == 2 ? 1 : 0);
         PanelOamWrite(pieceOam[k],
                      (u16)((PANEL_Y & 0xff) | (shape << 14)),
                      (u16)((x & 0x1ff) | (size << 14)),
@@ -329,26 +332,28 @@ static void PanelClear()
         PanelOamWrite(pieceOam[k], 0x0200, 0, 0);
         // Deja las teselas a cero: vuelven a estar libres para el icono de Mega y el propio juego
         volatile u32* v = (volatile u32*)(OBJB_VRAM + pieceTile[k] * 32);
-        for (u32 w = 0; w < (u32)pieceTiles[k] * 8; ++w)
+        for (u32 w = 0; w < (u32)pieceTiles[k] * 16; ++w)
             v[w] = 0;
     }
     panelShown = 0;
 }
 
-// Escribe en VRAM tn teselas desde la columna col (en teselas) del lienzo
+// Escribe en VRAM una pieza de tn teselas de ancho y 2 de alto desde la columna col (en teselas) del lienzo
+// (mapeo 1D: las teselas de la pieza van en filas, la segunda fila empieza tn teselas despues)
 static void WriteTiles(u32 tile, const u8 (*px)[CANVAS_W], u32 col, u32 tn)
 {
-    for (u32 t = 0; t < tn; ++t)
-    {
-        volatile u32* dst = (volatile u32*)(OBJB_VRAM + (tile + t) * 32);
-        for (u32 y = 0; y < 8; ++y)
+    for (u32 r = 0; r < 2; ++r)
+        for (u32 t = 0; t < tn; ++t)
         {
-            u32 word = 0;
-            for (u32 x = 0; x < 8; ++x)
-                word |= (u32)(px[y][(col + t) * 8 + x] & 0xf) << (x * 4);
-            dst[y] = word;
+            volatile u32* dst = (volatile u32*)(OBJB_VRAM + (tile + r * tn + t) * 32);
+            for (u32 y = 0; y < 8; ++y)
+            {
+                u32 word = 0;
+                for (u32 x = 0; x < 8; ++x)
+                    word |= (u32)(px[r * 8 + y][(col + t) * 8 + x] & 0xf) << (x * 4);
+                dst[y] = word;
+            }
         }
-    }
 }
 
 // Paleta de la pastilla; solo escribe lo que difiere (al aparecer y cuando el estado cambia de verdad)
@@ -370,13 +375,13 @@ static void PanelBuild(bool lit)
     int tile[PIECES];
     for (u32 k = 0; k < PIECES; ++k)
     {
-        tile[k] = AllocTiles(pieceTiles[k]);
+        tile[k] = AllocTiles(pieceTiles[k] * 2u);
         if (tile[k] < 0)
             return;   // no cabe: no se enseña
     }
     PanelSetPal(lit);
 
-    u8 px[8][CANVAS_W];
+    u8 px[CANVAS_H][CANVAS_W];
     DrawPill(px);
     u32 col = 0;
     for (u32 k = 0; k < PIECES; ++k)
