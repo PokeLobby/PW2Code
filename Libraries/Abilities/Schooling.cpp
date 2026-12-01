@@ -6,7 +6,7 @@
 #include "server_flow.h"
 
 // SCHOOLING (Banco) para cualquier especie (streamers-serie-2#30)
-// Sin cambio de forma ni comprobar especie. "En banco" (work[0] = 1) cuando PS > 25 % y nivel >= 20; se evalua al
+// Sin cambio de forma ni comprobar especie. "En banco" (work[0] = 1) cuando PS > 50 % (se deshace con PS <= 50 %) y nivel >= 20; se evalua al
 // entrar y al final de cada turno (como la forma original). En banco: Ataque y At. Especial REALES del BattleMon
 // x1,5 hacia abajo (EFFECT_SET_STAT, como Cambio Tactico), asi la ventana de estado los enseña (170 > 255) y
 // Niebla/Relevo/Ignorante no los tocan. Se guarda lo SUMADO (work[1] = Ataque, work[2] = At. Especial) y al salir
@@ -75,7 +75,7 @@ extern "C" void HandlerSchooling(BattleEventItem * item, ServerFlow * serverFlow
         u32 school = 0;
         u16 msgID = BATTLE_SCHOOLING_INACTIVE_MSGID;
         if (currentMon->level >= 20 &&
-            BattleMon_GetValue(currentMon, VALUE_CURRENT_HP) > DivideMaxHPZeroCheck(currentMon, 4u)) {
+            BattleMon_GetValue(currentMon, VALUE_CURRENT_HP) > DivideMaxHPZeroCheck(currentMon, 2u)) {
             school = 1;
             msgID = BATTLE_SCHOOLING_ACTIVE_MSGID;
         }
