@@ -4849,6 +4849,12 @@ extern "C" void THUMB_BRANCH_ServerControl_ApplyDamageToRecover(ServerFlow* serv
 
 // Comatose & Neutralizing Gas - Return permanent conditions
 extern "C" b32 THUMB_BRANCH_BattleMon_CheckIfMoveCondition(BattleMon* battleMon, CONDITION condition) {
+    // Zoquete repasa los manejadores de posicion tomando la posicion por un Pokemon: con un efecto sin
+    // posicion real (Diluvio de Iones, Puno Plasma, Cerrojo Feerico: NULL_BATTLE_POS) llega aqui un NULL y
+    // el juego se colgaba con un data abort (streamers-serie-2#34).
+    if (!battleMon) {
+        return 0;
+    }
     if (condition == CONDITION_SLEEP && BattleMon_GetValue(battleMon, VALUE_EFFECTIVE_ABILITY) == ABIL_COMATOSE) {
         return 1;
     }
