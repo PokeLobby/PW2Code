@@ -785,7 +785,7 @@ static char* WinCat(char* d, const char* s)
 enum EffCond
 {
     EC_ALWAYS = 0, EC_STATUS, EC_POISON, EC_BURN, EC_CONFUSED, EC_HP_HALF, EC_SUN, EC_RAIN, EC_SAND, EC_SNOW,
-    EC_ELECTRIC, EC_GRASSY, EC_UNBURDEN, EC_SLOWSTART, EC_PARADOX_SUN, EC_PARADOX_ELEC, EC_OVERLORD
+    EC_ELECTRIC, EC_GRASSY, EC_UNBURDEN, EC_SLOWSTART, EC_PARADOX_SUN, EC_PARADOX_ELEC, EC_OVERLORD, EC_BANK, EC_HERO
 };
 
 struct EffRow
@@ -829,6 +829,8 @@ static const EffRow effRows[] = {
     {281, 0, EC_PARADOX_SUN, 0},                    // Paleosintesis: estadistica y multiplicador del work
     {282, 0, EC_PARADOX_ELEC, 0},                   // Carga Cuark
     {293, EF_ATK | EF_SPA, EC_OVERLORD, 0},         // General Supremo: multiplicador del work
+    {208, EF_ATK | EF_SPA, EC_BANK, 6144},          // Banco formado (work[0] = 1), sin megaevolucion
+    {278, EF_ATK | EF_SPA, EC_HERO, 6144},          // Heroismo activo (work[0] = 1), sin megaevolucion
 };
 #define EFF_ROW_COUNT (sizeof(effRows) / sizeof(effRows[0]))
 #define ABIL_VICTORY_STAR_ID 162
@@ -937,6 +939,14 @@ __attribute__((optimize("no-jump-tables"))) static bool EffRowActive(EffCtx* c, 
     }
     if (cond == EC_OVERLORD)
         return c->item && c->item->work[0] != 0;
+    if (cond == EC_BANK || cond == EC_HERO)
+    {
+        // x1,5 de Banco / Heroismo (EVENT_ATTACKER_POWER): activo con work[0] = 1 y sin megaevolucion (misma prueba del motor)
+        if (!c->item || c->item->work[0] == 0)
+            return false;
+        u8 mega = CanMegaEvolve(m);
+        return !(mega && mega == m->form);
+    }
     return false;
 }
 
