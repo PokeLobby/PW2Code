@@ -469,11 +469,18 @@ static void PanelUpdate(BtlvCore* core)
 static u8 winOpen = 0;
 static u8 winSel = 0;
 static u8 winCount = 0;
-static u8 winTick = 0;       // fotogramas del menu desde que se comprobo la VRAM
-static u8 winBad = 0;        // muestras seguidas (una cada 8 fotogramas) con la zona en uso
-static u8 winPend = 0;       // fotogramas esperando un fotograma seguro tras pulsar SELECT (0 = nada)
-static u8 winWhy = 0;        // motivo de la ultima comprobacion fallida (para un savestate): 1 DISPCNT, 2 BG2 no de texto, 3 mapa, 4 paleta 14, 5 tesela
-#define WIN_HIDE_SAMPLES 16  // el aviso solo se quita tras 16 muestras seguidas en uso (112 fotogramas)
+// La comprobacion de la zona recorre 10240 entradas de mapa (~500 000 instrucciones: casi un fotograma entero). Hecha de golpe
+// cada pocos fotogramas, el fotograma largo retrasaba la OAM del aviso y este parpadeaba. Ahora se reparte: WIN_SLICE entradas
+// por fotograma (80 fotogramas por pasada); la comprobacion completa solo se hace al pulsar SELECT.
+#define WIN_SLICE 128
+#define WIN_PASS_END (3 * 4096)
+static u16 winScanK = 0;     // siguiente entrada de la pasada: BG = k >> 12, entrada = k & 4095
+static u8 winScanBad = 0;    // la pasada en curso ha visto algo en uso
+static u8 winBad = 0;        // pasadas seguidas completas con la zona en uso
+static u8 winPend = 0;       // fotogramas esperando que la zona quede libre tras pulsar SELECT (0 = nada)
+static u8 winPendAt = 0;     // fotograma del proximo reintento (intervalos crecientes: no coinciden con una animacion periodica)
+static u8 winPendStep = 0;
+#define WIN_HIDE_PASSES 3    // el aviso solo se quita tras 3 pasadas seguidas (~4 s) con la zona en uso
 #define WIN_PEND_MAX 60      // SELECT espera como mucho 60 fotogramas a que la zona quede libre
 static u8 winOwnFlag[WIN_MAX_MONS];
 static BattleMon* winMons[WIN_MAX_MONS];
@@ -2150,41 +2157,64 @@ static b32 WinTouchesZones(u32 a, u32 n)
            WinOverlap(a, n, WIN_MAP_OFF, 24 * 32 * 2);
 }
 
-// 0 = la zona esta libre; otro valor = motivo (ver winWhy)
-static u32 WinZonesWhy(u32 dispcnt)
+// Comprueba las entradas [from, to) del mapa del BG b (y, si from == 0, el DISPCNT, el modo y el bloque del mapa).
+// Devuelve 1 si algo cae en las zonas de la ventana o en la paleta 14.
+static u32 WinScanRange(u32 dispcnt, u32 b, u32 from, u32 to)
 {
     if (dispcnt & ((1u << 30) | (1u << 11)))
         return 1;                       // paletas extendidas de BG o BG3 ya encendido
+    if (!(dispcnt & (0x100u << b)))
+        return 0;
     u32 mode = dispcnt & 7;
-    for (u32 b = 0; b < 3; ++b)
+    if (b == 2 && mode != 0 && mode != 1 && mode != 3)
+        return 1;                       // BG2 visible que no es de texto: no se sabe leer
+    u32 cnt = *(volatile u16*)(ENGB_BG0CNT + b * 2);
+    u32 cb = ((cnt >> 2) & 15) * 0x4000, sb = ((cnt >> 8) & 31) * 0x800;
+    u32 tsz = (cnt & 0x80) ? 64 : 32;
+    u32 sizeBits = cnt >> 14;
+    u32 n = (sizeBits == 0 ? 1 : (sizeBits == 3 ? 4 : 2)) * 1024;
+    if (from == 0 && WinTouchesZones(sb, n * 2))
+        return 1;
+    if (to > n)
+        to = n;
+    volatile u16* map = (volatile u16*)(WIN_BGVRAM + sb);
+    for (u32 i = from; i < to && sb + i * 2 < 0x20000; ++i)
     {
-        if (!(dispcnt & (0x100u << b)))
-            continue;
-        if (b == 2 && mode != 0 && mode != 1 && mode != 3)
-            return 2;                   // BG2 visible que no es de texto: no se sabe leer
-        u32 cnt = *(volatile u16*)(ENGB_BG0CNT + b * 2);
-        u32 cb = ((cnt >> 2) & 15) * 0x4000, sb = ((cnt >> 8) & 31) * 0x800;
-        u32 tsz = (cnt & 0x80) ? 64 : 32;
-        u32 sizeBits = cnt >> 14;
-        u32 n = (sizeBits == 0 ? 1 : (sizeBits == 3 ? 4 : 2)) * 1024;
-        if (WinTouchesZones(sb, n * 2))
-            return 3;
-        volatile u16* map = (volatile u16*)(WIN_BGVRAM + sb);
-        for (u32 i = 0; i < n && sb + i * 2 < 0x20000; ++i)
-        {
-            u32 e = map[i];
-            if (tsz == 32 && (e >> 12) == WIN_PALNUM)
-                return 4;
-            if (WinTouchesZones(cb + (e & 0x3ff) * tsz, tsz))
-                return 5;
-        }
+        u32 e = map[i];
+        if (tsz == 32 && (e >> 12) == WIN_PALNUM)
+            return 1;
+        if (WinTouchesZones(cb + (e & 0x3ff) * tsz, tsz))
+            return 1;
     }
     return 0;
 }
 
-static inline b32 WinZonesUnused(u32 dispcnt)
+// Comprobacion completa (solo al pulsar SELECT): 1 = zona libre
+static b32 WinZonesUnused(u32 dispcnt)
 {
-    return WinZonesWhy(dispcnt) == 0;
+    for (u32 b = 0; b < 3; ++b)
+        if (WinScanRange(dispcnt, b, 0, 4096))
+            return 0;
+    return 1;
+}
+
+// Un trozo de la comprobacion, cada fotograma del menu; al acabar la pasada actualiza winBad
+static void WinScanStep()
+{
+    u32 k = winScanK;
+    if (WinScanRange(*(volatile u32*)ENGB_DISPCNT, k >> 12, k & 4095, (k & 4095) + WIN_SLICE))
+        winScanBad = 1;
+    k += WIN_SLICE;
+    if (k >= WIN_PASS_END)
+    {
+        k = 0;
+        if (!winScanBad)
+            winBad = 0;
+        else if (winBad < 255)
+            ++winBad;
+        winScanBad = 0;
+    }
+    winScanK = (u16)k;
 }
 
 static void WinBuildList(BtlvCore* core)
@@ -2283,7 +2313,8 @@ static void WinClose()
     volatile u16* p = (volatile u16*)(ENGB_BGPAL + WIN_PALNUM * 32);
     for (u32 i = 0; i < 16; ++i)
         p[i] = winSavedPal[i];
-    winTick = 0;
+    winScanK = 0;
+    winScanBad = 0;
     winBad = 0;
     winPend = 0;
     panelWarm = PANEL_READY_FRAMES;   // las pastillas vuelven en el acto
@@ -2312,7 +2343,8 @@ static void WinFrame()
 
 extern "C" void StatPanelHide()
 {
-    winTick = 0;
+    winScanK = 0;
+    winScanBad = 0;
     winBad = 0;
     winPend = 0;
     WinClose();
@@ -2340,32 +2372,20 @@ extern "C" u32 THUMB_BRANCH_LINK_BattleClient_ActionSelect_Root_0x10E(BtlvCore* 
         ++panelWarm;
     else
     {
-        // Aviso estable: se pinta una vez y solo se quita si la zona esta en uso de forma continua (16 muestras
-        // seguidas, una cada 7 fotogramas); una zona que se libera y se ocupa a ratos NO lo hace parpadear.
-        if (winTick)
-            --winTick;
-        else
-        {
-            winTick = 6;               // cada 7 fotogramas (primo con las animaciones de 2, 4, 8, 16... fotogramas del juego)
-            u32 why = WinZonesWhy(*(volatile u32*)ENGB_DISPCNT);
-            if (!why)
-                winBad = 0;
-            else
-            {
-                winWhy = (u8)why;
-                if (winBad < 255)
-                    ++winBad;
-            }
-        }
-        // SELECT abre en cualquier fotograma: si la zona esta en uso justo ahora, espera al primer fotograma libre
+        // Aviso estable: se pinta una vez y solo se quita si la zona esta en uso de forma continua (3 pasadas seguidas);
+        // una zona que se libera y se ocupa a ratos NO lo hace parpadear. El coste por fotograma es pequeno y constante.
+        WinScanStep();
+        // SELECT abre en cualquier fotograma: si la zona esta en uso justo ahora, reintenta en los fotogramas 3, 6, 10, 15, 21...
+        // (hasta 60); cada intento es una comprobacion completa (~un fotograma largo), por eso no se hace cada fotograma
         bool want = (GCTX_HIDGetPressedKeys() & KEY_SELECT) != 0;
         if (winPend)
         {
-            want = true;
             if (++winPend > WIN_PEND_MAX)
-            {
                 winPend = 0;
-                want = false;
+            else if (winPend == winPendAt)
+            {
+                want = true;
+                winPendAt += ++winPendStep;
             }
         }
         if (want)
@@ -2377,9 +2397,13 @@ extern "C" u32 THUMB_BRANCH_LINK_BattleClient_ActionSelect_Root_0x10E(BtlvCore* 
                 return result;
             }
             if (!winPend)
+            {
                 winPend = 1;
+                winPendAt = 3;
+                winPendStep = 2;
+            }
         }
-        if (winBad >= WIN_HIDE_SAMPLES)
+        if (winBad >= WIN_HIDE_PASSES)
             PanelClear();
         else
             PanelUpdate(btlCore);
