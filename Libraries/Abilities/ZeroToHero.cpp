@@ -51,7 +51,7 @@ extern "C" void HandlerZeroToHeroSwitchOut(BattleEventItem * item, ServerFlow * 
         BattleField_SetDauntlessShieldFlag(pokemonSlot);
     }
 }
-// Se debilita, pierde la habilidad o se la anulan: deja de ser heroe (debilitarse no cuenta como retirada)
+// se debilita o pierde la habilidad: deja de ser heroe (debilitarse no cuenta como retirada)
 extern "C" void HandlerZeroToHeroRestore(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID)) {
         work[0] = 0;
@@ -63,7 +63,6 @@ BattleEventHandlerTableEntry ZeroToHeroHandlers[]{
     {EVENT_SWITCH_OUT_END, HandlerZeroToHeroSwitchOut},
     {EVENT_NOTIFY_FAINTED, HandlerZeroToHeroRestore},
     {EVENT_BEFORE_ABILITY_CHANGE, HandlerZeroToHeroRestore},
-    {EVENT_ABILITY_NULLIFIED, HandlerZeroToHeroRestore},
 };
 extern "C" BattleEventHandlerTableEntry * EventAddZeroToHero(u32 * handlerAmount) {
     *handlerAmount = ARRAY_COUNT(ZeroToHeroHandlers);

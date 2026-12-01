@@ -59,7 +59,7 @@ extern "C" void HandlerSchoolingPower(BattleEventItem * item, ServerFlow * serve
         }
     }
 }
-// Retirarse, debilitarse, perder o que le anulen la habilidad: ya no esta en banco (no hay nada que devolver)
+// Retirarse, debilitarse, o perder la habilidad (no es anulable): ya no esta en banco (no hay nada que devolver)
 extern "C" void HandlerSchoolingRestore(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID)) {
         work[0] = 0;
@@ -72,7 +72,6 @@ BattleEventHandlerTableEntry SchoolingHandlers[]{
     {EVENT_SWITCH_OUT_END, HandlerSchoolingRestore},
     {EVENT_NOTIFY_FAINTED, HandlerSchoolingRestore},
     {EVENT_BEFORE_ABILITY_CHANGE, HandlerSchoolingRestore},
-    {EVENT_ABILITY_NULLIFIED, HandlerSchoolingRestore},
 };
 extern "C" BattleEventHandlerTableEntry * EventAddSchooling(u32 * handlerAmount) {
     *handlerAmount = ARRAY_COUNT(SchoolingHandlers);

@@ -11,7 +11,7 @@
 // despues el motor llama a ServerEvent_ChangeAbilityBefore, que llegaba aqui y escribia las originales de la forma
 // base. Ahora megaevolucionado (CanMegaEvolve == forma actual, la prueba del motor) no hay cambio de posicion y NO
 // se escribe nada: las estadisticas son las de la Mega. Tampoco si el BattleMon ya se recargo de la ficha.
-// HABILIDAD ANULADA (Bilis, Gas Reactivo): EVENT_ABILITY_NULLIFIED restaura las originales como al retirarse, asi no
+// NO ANULABLE (Bilis y Gas Reactivo no la apagan; el aviso general de Gas Reactivo ya no la toca: sin EVENT_ABILITY_NULLIFIED). Antes se restauraba, asi no
 // se apila al volver a entrar. Truco Fuerza: escribe valores absolutos (SET_STAT) y esta habilidad tambien, no hay
 // restas: no queda nada corrupto; la siguiente tirada de filo/escudo reordena mayor/menor sobre lo que haya.
 extern "C" u8 CanMegaEvolve(BattleMon* battleMon);
@@ -116,7 +116,6 @@ BattleEventHandlerTableEntry StanceChangeHandlers[]{
     {EVENT_MOVE_SEQUENCE_START, HandlerStanceChange},
     {EVENT_SWITCH_OUT_END, HandlerStanceChangeRestore},
     {EVENT_BEFORE_ABILITY_CHANGE, HandlerStanceChangeRestore},
-    {EVENT_ABILITY_NULLIFIED, HandlerStanceChangeRestore},
 };
 extern "C" BattleEventHandlerTableEntry * EventAddStanceChange(u32 * handlerAmount)
 {
