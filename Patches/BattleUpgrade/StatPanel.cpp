@@ -1639,6 +1639,46 @@ static void WinDrawField()
     WinText(12, 176, "SELECT: CERRAR", W_DIM);
     WinText(170, 176, "L R: CAMBIAR", W_DIM);
 }
+// --- Linea LADO: pantallas del bando (streamers-serie-2#31) ------------------------------------------------
+// Reflejo, Pantalla de Luz y Velo Aurora (= las dos a la vez, no se distinguen) NO cambian la estadistica: bajan el dano
+// recibido (no en golpe critico). Factor del motor (EventAddSideReflect/LightScreen, ovl169 0x6898e54): x0,5 (2048/4096)
+// en individual y rotacion; 2703/4096 (0xA8F) en dobles y triples (BtlSetup_GetBattleStyle). Se lee g_SideManager.
+// Devuelve el texto en out; mask = bits de las filas afectadas (1 << 1 DEF, 1 << 3 D.ESP); turns/elapsed para la ficha de la derecha.
+static bool WinScreens(BattleMon* mon, bool own, char* out, u32* mask, u32* turns, bool* elapsed)
+{
+    u32 side = BattleMon_GetID(mon) >= 12 ? 1 : 0;
+    const PanelSideEff* rf = &g_SideManager[side * SIDE_EFFECT_AMOUNT + SIDEEFF_REFLECT];
+    const PanelSideEff* ls = &g_SideManager[side * SIDE_EFFECT_AMOUNT + SIDEEFF_LIGHT_SCREEN];
+    bool r = rf->count != 0, l = ls->count != 0;
+    if (!r && !l)
+        return false;
+    u32 style = (winCore && winCore->mainModule) ? (u32)BtlSetup_GetBattleStyle(winCore->mainModule) : 0;
+    bool multi = style == BTL_STYLE_DOUBLE || style == BTL_STYLE_TRIPLE;
+    char* e;
+    if (r && l)
+        e = WinCat(out, "REFLEJO Y PANT. LUZ: DANO ");
+    else if (r)
+        e = WinCat(out, "REFLEJO: DANO FISICO ");
+    else
+        e = WinCat(out, "PANT. LUZ: DANO ESPECIAL ");
+    WinCat(e, multi ? "X0.66" : "X0.5");
+    *mask = (r ? 2u : 0u) | (l ? 8u : 0u);
+    // turnos: solo si las dos pantallas coinciden (o hay una); en el rival, el turno en curso (la duracion delata Arcilla Luminosa)
+    const PanelSideEff* a = r ? rf : ls;
+    *turns = 0;
+    *elapsed = false;
+    if (!(r && l) || (rf->turnCounter == ls->turnCounter && Condition_GetTurnMax(rf->cd) == Condition_GetTurnMax(ls->cd)))
+    {
+        u32 mx = Condition_GetTurnMax(a->cd);
+        if (mx)
+        {
+            *elapsed = !own;
+            *turns = own ? (mx > a->turnCounter ? mx - a->turnCounter : 0) : a->turnCounter + 1;
+        }
+    }
+    return true;
+}
+
 static void WinDrawPage()
 {
     if (winSel >= winCount)
@@ -1799,6 +1839,11 @@ static void WinDrawPage()
         WinText(12, 56, "HABILIDAD Y OBJETO: OCULTOS", W_GREY);
     }
 
+    char scrTxt[40];
+    u32 scrMask = 0, scrTurns = 0;
+    bool scrElapsed = false;
+    bool scr = WinScreens(mon, own, scrTxt, &scrMask, &scrTurns, &scrElapsed);
+
     for (int i = 0; i < 7; ++i)
     {
         int y = 74 + i * 10;
@@ -1806,7 +1851,7 @@ static void WinDrawPage()
         if (level > 6) level = 6;
         if (level < -6) level = -6;
         WinFill(14, y, 228, 9, W_ROW);
-        WinText(18, y + 1, winStatNames[i], W_WHITE);
+        WinText(18, y + 1, winStatNames[i], ((scrMask >> i) & 1) ? W_UP : W_WHITE);
         if (own && i < 5)
         {
             char num[8];
@@ -1848,10 +1893,13 @@ static void WinDrawPage()
         WinText(242 - (int)TextWidth(mult), y + 1, mult, level > 0 ? W_UP : (level < 0 ? W_DOWN : W_DIM));
     }
 
-    // hasta tres lineas (y 147, 155, 163): la de la habilidad, el clima y las demas fuentes (Don Floral, Mas/Menos, Ruinas)
+    // hasta tres lineas (y 147, 155, 163; la cuarta pisaria el pie). Prioridad: EFECTO (habilidad), LADO (pantallas), CLIMA,
+    // y despues Don Floral, Mas/Menos y Ruinas: si coinciden mas de tres, las ultimas se caen
     const char* nLab[3];
     char nTxt[3][40];
     u8 nCol[3];
+    u32 nTurn[3] = {0, 0, 0};
+    bool nEl[3] = {false, false, false};
     u32 nn = 0;
     if (effCol && eff[0])
     {
@@ -1859,7 +1907,15 @@ static void WinDrawPage()
         WinCat(nTxt[nn], eff);
         nCol[nn++] = effCol;
     }
-    if (own && ctx.wx)
+    if (scr && nn < 3)
+    {
+        nLab[nn] = "LADO";
+        WinCat(nTxt[nn], scrTxt);
+        nTurn[nn] = scrTurns;
+        nEl[nn] = scrElapsed;
+        nCol[nn++] = own ? W_UP : W_DOWN;
+    }
+    if (own && ctx.wx && nn < 3)
     {
         nLab[nn] = "CLIMA";
         WinCat(nTxt[nn], ctx.wx == 1 ? "ARENA Y TIPO ROCA: D.ESP X1.5" : "NIEVE Y TIPO HIELO: DEF X1.5");
@@ -1885,8 +1941,28 @@ static void WinDrawPage()
     }
     for (u32 i = 0; i < nn; ++i)
     {
-        WinText(12, 147 + (int)i * 8, nLab[i], W_DIM);
-        WinText(56, 147 + (int)i * 8, nTxt[i], nCol[i]);
+        int ly = 147 + (int)i * 8;
+        WinText(12, ly, nLab[i], W_DIM);
+        int ex = WinText(56, ly, nTxt[i], nCol[i]);
+        if (nTurn[i])
+        {
+            // turnos a la derecha solo si caben
+            char tb[16];
+            char* te;
+            if (nEl[i])
+            {
+                te = WinCat(tb, "TURNO ");
+                WinUtoa(nTurn[i], te);
+            }
+            else
+            {
+                te = WinUtoa(nTurn[i], tb);
+                WinCat(te, nTurn[i] == 1 ? " TURNO" : " TURNOS");
+            }
+            int tw = (int)TextWidth(tb);
+            if (ex + 6 + tw <= 244)
+                WinText(244 - tw, ly, tb, nEl[i] ? W_WARN : W_UP);
+        }
     }
 
     WinText(12, 176, "SELECT: CERRAR", W_DIM);
