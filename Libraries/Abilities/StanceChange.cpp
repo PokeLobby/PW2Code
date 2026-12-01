@@ -68,7 +68,7 @@ extern "C" void HandlerStanceChange(BattleEventItem * item, ServerFlow * serverF
                 work[4] = 2;
             }
         }
-        else if (moveID == MOVE_KINGS_SHIELD) {
+        else if (getMoveFlag(moveID, FLAG_PROTECT)) { // cualquier movimiento de proteccion (streamers-serie-2#29)
             if (work[4] != 1) {
                 StanceSnapshot(currentMon, work);
                 StanceApply(serverFlow, pokemonSlot, currentMon, false, true, BATTLE_SHIELD_FORME_MSGID);
