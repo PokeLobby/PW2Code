@@ -680,13 +680,13 @@ static const char* WinStatusName(u32 cond)
 static const char* const winStatNames[7] = {"ATQ", "DEF", "A.ESP", "D.ESP", "VEL", "PREC", "EVA"};
 
 // Multiplicador de una etapa en decimas: niveles 2/2..8/2 y 2/8; precision y evasion 3/3..9/3
-static u32 WinMultTenths(int level, bool acc)
+static u32 WinMultHundredths(int level, bool acc)
 {
     u32 num, den;
     u32 base = acc ? 3 : 2;
     if (level >= 0) { num = base + (u32)level; den = base; }
     else { num = base; den = base + (u32)(-level); }
-    return (num * 100 / den + 5) / 10;
+    return (num * 1000 / den + 5) / 10;
 }
 
 static void WinTri(int x, int y, bool up, u8 col)
@@ -985,12 +985,10 @@ static void EffCompute(EffCtx* c, u32 ab, u32* ratio)
     u32 wea = EffWeather(c);
     if (wea == WEATHER_SANDSTORM && BattleMon_HasType(self, TYPE_ROCK))
     {
-        ratio[3] = (ratio[3] * 6144 + 2048) >> 12;
-        c->wx = 1;
+        c->wx = 1;      // x1,5 sobre la estadistica ya con niveles y ANTES de los manejadores (no entra en ratio)
     }
     else if (wea == WEATHER_HAIL && BattleMon_HasType(self, TYPE_ICE))
     {
-        ratio[1] = (ratio[1] * 6144 + 2048) >> 12;
         c->wx = 2;
     }
     // Ruinas (RuinField.cpp): x0,75 a la estadistica de todos los Pokemon del campo salvo los que llevan esa habilidad
@@ -1053,7 +1051,7 @@ static u32 EffMulFx(u32 a, u32 b)
     return r;
 }
 
-// VEL que usa el juego ahora, sin la etapa de velocidad: el calculo real del motor sobre una copia del BattleMon.
+// VEL que usa el juego ahora, con la etapa de velocidad: el calculo real del motor sobre una copia del BattleMon.
 // No empuja nada en la cola del servidor ni saca carteles (ver la entrega); sin servidor devuelve 0.
 static BattleMon effCopy;
 static u32 EffEngineSpeed(ServerFlow* sf, BattleMon* mon)
@@ -1061,8 +1059,16 @@ static u32 EffEngineSpeed(ServerFlow* sf, BattleMon* mon)
     if (!sf)
         return 0;
     sys_memcpy(mon, &effCopy, sizeof(BattleMon));
-    effCopy.statStageParam.SpeedStage = 6;
     return ServerEvent_CalculateSpeed(sf, &effCopy, 0);
+}
+
+// Estadistica con su nivel como la calcula el motor (BattleMon_GetValue -> 0x21bd138): estadistica * (2+n)/2 o
+// 2/(2-n), division entera, truncada a 16 bits
+static u32 EffStaged(u32 stat, int level)
+{
+    u32 num = level > 0 ? 2 + (u32)level : 2;
+    u32 den = level < 0 ? 2 + (u32)(-level) : 2;
+    return ((stat * num) & 0xffff) / den;
 }
 
 static u32 EffFmtMult(char* d, u32 m)
@@ -1820,16 +1826,33 @@ static void WinDrawPage()
     // Valor que el juego usa (sin niveles): estadistica del BattleMon (ya incluye Banco, Cambio Tactico...) por el
     // multiplicador de la habilidad; VEL la da el motor
     u32 effv[5] = {real[0], real[1], real[2], real[3], real[4]};
+    bool modif[5] = {false, false, false, false, false};   // hay habilidad, clima o campo que toca la cifra
     if (own)
     {
+        // Orden del motor (GetAttackPower / GetTargetDefenses): nivel sobre la estadistica, luego el clima de
+        // arena/nieve (x1,5, redondeado aparte) y despues el producto de los manejadores (habilidades, Ruinas...)
         for (u32 k = 0; k < 4; ++k)
+        {
+            int lv = (int)stages[k] - 6;
+            u32 v = EffStaged(real[k], lv);
+            if ((ctx.wx == 1 && k == 3) || (ctx.wx == 2 && k == 1))
+            {
+                v = EffMulFx(v, 6144);
+                modif[k] = true;
+            }
             if (ratio[k] != 4096)
-                effv[k] = EffMulFx(real[k], ratio[k]);
+            {
+                v = EffMulFx(v, ratio[k]);
+                modif[k] = true;
+            }
+            effv[k] = v;
+        }
         u32 sp = EffEngineSpeed(ctx.sf, mon);
         if (sp)
             effv[4] = sp;
-        else if (ratio[4] != 4096)
-            effv[4] = EffMulFx(real[4], ratio[4]);
+        else
+            effv[4] = EffMulFx(EffStaged(real[4], (int)stages[4] - 6), ratio[4]);
+        modif[4] = ratio[4] != 4096 || effv[4] != EffStaged(real[4], (int)stages[4] - 6);
     }
 
     if (own)
@@ -1888,13 +1911,14 @@ static void WinDrawPage()
         {
             char num[8];
             WinUtoa(effv[i], num);
-            if (fic[i] != effv[i])
+            // ficha > valor final (con niveles); neutro si coinciden. Solo la ficha si no hay nivel ni modificador
+            if (fic[i] != effv[i] || level != 0 || modif[i] || real[i] != fic[i])
             {
                 char old[8];
                 WinUtoa(fic[i], old);
                 int vx = WinText(62, y + 1, old, W_DIM);
                 vx = WinText(vx + 1, y + 1, ">", W_WHITE);
-                WinText(vx + 1, y + 1, num, effv[i] > fic[i] ? W_UP : W_DOWN);
+                WinText(vx + 1, y + 1, num, effv[i] > fic[i] ? W_UP : (effv[i] < fic[i] ? W_DOWN : W_WHITE));
             }
             else
                 WinText(62, y + 1, num, W_WHITE);
@@ -1916,11 +1940,13 @@ static void WinDrawPage()
             WinTri(118 + k * 8, y + 3, level >= 0, col);
         }
         char mult[8];
-        u32 m = WinMultTenths(level, i >= 5);
-        char* e = WinUtoa(m / 10, mult + 1);
+        u32 m = WinMultHundredths(level, i >= 5);
+        char* e = WinUtoa(m / 100, mult + 1);
         mult[0] = 'x';
         *e++ = '.';
-        *e++ = (char)('0' + m % 10);
+        *e++ = (char)('0' + (m / 10) % 10);
+        if (m % 10)
+            *e++ = (char)('0' + m % 10);
         *e = 0;
         WinText(242 - (int)TextWidth(mult), y + 1, mult, level > 0 ? W_UP : (level < 0 ? W_DOWN : W_DIM));
     }
