@@ -840,6 +840,10 @@ struct EffCtx
     ServerFlow* sf;            // nullptr si el cliente no tiene servidor
     int weather;               // -1 = sin leer
     int terrain;
+    u8 wx;                     // clima que cambia una defensa: 0 ninguno, 1 arena (D.ESP, Roca), 2 nieve (DEF, Hielo)
+    u8 ruin;                   // bit k = Ruina k activa sobre este Pokemon (ATQ, DEF, A.ESP, D.ESP)
+    u8 fg;                     // Don Floral: 1 = lo lleva el propio, 2 = un aliado
+    u8 plus;                   // Mas/Menos activo
 };
 
 static BtlvCore* winCore = nullptr;
@@ -942,9 +946,17 @@ static void EffInit(EffCtx* c, BattleMon* mon)
     c->sf = WinServerFlow();
     c->weather = -1;
     c->terrain = -1;
+    c->wx = 0;
+    c->ruin = 0;
+    c->fg = 0;
+    c->plus = 0;
     u32 ab = mon->currentAbility ? mon->currentAbility : mon->ability;
     c->item = WinAbilItem(BattleMon_GetID(mon), ab);
 }
+
+// Ruinas: {efecto de campo, habilidad}; el indice es la estadistica que bajan (ATQ Tablillas, DEF Espada, A.ESP Vasija, D.ESP Abalorios)
+static const u16 ruinDefs[4][2] = {{FLDEFF_TABLETS_OF_RUIN, ABIL_TABLETS_OF_RUIN}, {FLDEFF_SWORD_OF_RUIN, ABIL_SWORD_OF_RUIN},
+                                   {FLDEFF_VESSEL_OF_RUIN, ABIL_VESSEL_OF_RUIN}, {FLDEFF_BEADS_OF_RUIN, ABIL_BEADS_OF_RUIN}};
 
 // ratio[7] (base 4096) en el orden ATQ DEF A.ESP D.ESP VEL PREC EVA con las filas activas de la habilidad
 static void EffCompute(EffCtx* c, u32 ab, u32* ratio)
@@ -966,8 +978,60 @@ static void EffCompute(EffCtx* c, u32 ab, u32* ratio)
                 if (stats & (1u << b))
                     ratio[b] = (ratio[b] * mult + 2048) >> 12;
         }
-    // Tinovictoria tambien sube la precision de los aliados del campo
     BattleMon* self = c->mon;
+    // Clima: la tormenta de arena sube x1,5 la D.ESP de los tipo Roca y la nieve x1,5 la DEF de los tipo Hielo (regla de
+    // ServerEvent_GetTargetDefenses, que pide un ataque: aqui va como regla en tabla, con los tipos actuales del
+    // Pokemon). Con Cielo Despejado/Aire Libre ServerEvent_GetWeather ya devuelve sin clima.
+    u32 wea = EffWeather(c);
+    if (wea == WEATHER_SANDSTORM && BattleMon_HasType(self, TYPE_ROCK))
+    {
+        ratio[3] = (ratio[3] * 6144 + 2048) >> 12;
+        c->wx = 1;
+    }
+    else if (wea == WEATHER_HAIL && BattleMon_HasType(self, TYPE_ICE))
+    {
+        ratio[1] = (ratio[1] * 6144 + 2048) >> 12;
+        c->wx = 2;
+    }
+    // Ruinas (RuinField.cpp): x0,75 a la estadistica de todos los Pokemon del campo salvo los que llevan esa habilidad
+    u32 myab = self->currentAbility ? self->currentAbility : self->ability;
+    if (g_BattleField)
+        for (u32 k = 0; k < 4; ++k)
+            if (g_BattleField->effectEnableFlags[ruinDefs[k][0]] && myab != ruinDefs[k][1])
+            {
+                ratio[k] = (ratio[k] * 3072 + 2048) >> 12;
+                c->ruin |= (u8)(1u << k);
+            }
+    // Don Floral (vanilla, ovl167): con sol, ATQ y D.ESP x1,5 del que lo lleva (solo Cherrim, especie 421) y de sus aliados
+    if (wea == WEATHER_SUN)
+        for (u32 i = 0; i < winCount; ++i)
+        {
+            BattleMon* o = winMons[i];
+            if (!winOwnFlag[i] || o->species != 421 || BattleMon_IsFainted(o))
+                continue;
+            u32 oab = o->currentAbility ? o->currentAbility : o->ability;
+            if (oab != ABIL_FLOWER_GIFT || !WinAbilItem(BattleMon_GetID(o), oab))
+                continue;
+            ratio[0] = (ratio[0] * 6144 + 2048) >> 12;
+            ratio[3] = (ratio[3] * 6144 + 2048) >> 12;
+            c->fg = o == self ? 1 : 2;
+        }
+    // Mas / Menos (vanilla): A.ESP x1,5 si el Pokemon lleva una de las dos y un aliado lleva Mas o Menos
+    if ((myab == ABIL_PLUS || myab == ABIL_MINUS) && WinAbilItem(BattleMon_GetID(self), myab))
+        for (u32 i = 0; i < winCount; ++i)
+        {
+            BattleMon* o = winMons[i];
+            if (o == self || !winOwnFlag[i] || BattleMon_IsFainted(o))
+                continue;
+            u32 oab = o->currentAbility ? o->currentAbility : o->ability;
+            if ((oab == ABIL_PLUS || oab == ABIL_MINUS) && WinAbilItem(BattleMon_GetID(o), oab))
+            {
+                ratio[2] = (ratio[2] * 6144 + 2048) >> 12;
+                c->plus = 1;
+                break;
+            }
+        }
+    // Tinovictoria tambien sube la precision de los aliados del campo
     for (u32 i = 0; i < winCount; ++i)
     {
         BattleMon* o = winMons[i];
@@ -1027,6 +1091,8 @@ static char* EffAppendStats(char* d, u8 stats, u32 mult)
             d = WinCat(d, winStatNames[b]);
             first = false;
         }
+    if (!mult)
+        return d;               // sin multiplicador (el llamador lo anade)
     *d++ = ' ';
     d += EffFmtMult(d, mult);
     return d;
@@ -1248,14 +1314,338 @@ __attribute__((optimize("no-jump-tables"))) static u8 WinEffectLine(BattleMon* m
         WinCat(out, w0 == 0 ? "SIN PRESA" : (w0 == 1 ? "PRESA: BAJA DEFENSA" : "PRESA: PARALIZA"));
         return w0 == 0 ? W_DIM : W_UP;
     }
+    // grupo D: estados nuevos (PS al maximo, una vez por combate, clima, gas)
+    if (ab == ABIL_NEUTRALIZING_GAS)
+    {
+        if (!it) return 0;
+        WinCat(out, "ANULA LAS HABILIDADES DEL CAMPO");
+        return W_UP;
+    }
+    if (own && ctx)
+    {
+        if (ab == ABIL_STURDY || ab == ABIL_MULTISCALE || ab == ABIL_SHADOW_SHIELD || ab == ABIL_TERA_SHELL || ab == ABIL_GALE_WINGS)
+        {
+            bool full = mon->currentHP >= mon->maxHP;
+            WinCat(out, !full ? "PS NO AL MAXIMO"
+                       : ab == ABIL_STURDY ? "AGUANTA UN GOLPE: PS AL MAXIMO"
+                       : ab == ABIL_GALE_WINGS ? "PRIORIDAD +1: PS AL MAXIMO" : "DANO REDUCIDO: PS AL MAXIMO");
+            return full ? W_UP : W_DIM;
+        }
+        if (ab == ABIL_INTREPID_SWORD || ab == ABIL_DAUNTLESS_SHIELD || ab == ABIL_SUPERSWEET_SYRUP)
+        {
+            bool used = ab == ABIL_INTREPID_SWORD ? BattleField_CheckIntrepidSwordFlag(slot) != 0
+                      : ab == ABIL_DAUNTLESS_SHIELD ? BattleField_CheckDauntlessShieldFlag(slot) != 0
+                      : BattleField_CheckSupersweetSyrupFlag(slot) != 0;
+            WinCat(out, used ? "YA USADO" : "DISPONIBLE");
+            return used ? W_DIM : W_UP;
+        }
+        u32 wea = EffWeather(ctx);
+        if (ab == ABIL_LEAF_GUARD)
+        {
+            WinCat(out, wea == WEATHER_SUN ? "SOL: INMUNE A ESTADOS" : "SIN SOL");
+            return wea == WEATHER_SUN ? W_UP : W_DIM;
+        }
+        if (ab == ABIL_RAIN_DISH || ab == ABIL_DRY_SKIN || ab == ABIL_HYDRATION)
+        {
+            if (wea == WEATHER_RAIN)
+            {
+                WinCat(out, ab == ABIL_HYDRATION ? (BattleMon_GetStatus(mon) ? "LLUVIA: CURARA EL ESTADO" : "LLUVIA: SIN ESTADO QUE CURAR")
+                                                 : "LLUVIA: RECUPERA PS");
+                return W_UP;
+            }
+            if (ab == ABIL_DRY_SKIN && wea == WEATHER_SUN)
+            {
+                WinCat(out, "SOL: PIERDE PS");
+                return W_DOWN;
+            }
+            WinCat(out, ab == ABIL_DRY_SKIN ? "SIN LLUVIA NI SOL" : "SIN LLUVIA");
+            return W_DIM;
+        }
+        if (ab == ABIL_ICE_BODY)
+        {
+            WinCat(out, wea == WEATHER_HAIL ? "NIEVE: RECUPERA PS" : "SIN NIEVE");
+            return wea == WEATHER_HAIL ? W_UP : W_DIM;
+        }
+        if (ab == ABIL_POISON_HEAL)
+        {
+            bool poisoned = BattleMon_CheckIfMoveCondition(mon, CONDITION_POISON) != 0;
+            WinCat(out, poisoned ? "ENVENENADO: RECUPERA PS" : "NO ENVENENADO");
+            return poisoned ? W_UP : W_DIM;
+        }
+    }
     // habilidades de la tabla de estadisticas efectivas (solo propios y aliados)
     if (own && ctx)
         return WinStatLine(ctx, ab, abilName, out);
     return 0;
 }
 
+// --- Pagina CAMPO (streamers-serie-2#31, tanda 2): clima, campo y lados, solo lectura ---------------------------
+// Datos (todos de lectura): g_BattleField (BattleFieldExt: clima y weatherTurns, terreno y terrainTurns, effectEnableFlags,
+// conditionData y turnCount de cada efecto de campo, extremeWeatherMons) y g_SideManager (BattleEngine.cpp: por lado y
+// efecto, count y turnCounter y condData con el maximo de turnos); quien puso el clima/campo (g_Panel*Setter, BattleEngine.cpp).
+// Regla del rival: lo que dura un efecto del rival puede delatar un objeto oculto (Refleluz, rocas de clima, Prolongacampo),
+// asi que cuando lo puso el rival se ensena el turno en curso del efecto ("TURNO 3") y no los que quedan.
+extern u8 g_PanelWeatherSetter;
+extern u8 g_PanelWeatherInit;
+extern u8 g_PanelTerrainSetter;
+struct PanelSideEff
+{
+    BattleEventItem* item;
+    ConditionData cd;
+    u32 turnCounter;
+    u32 count;
+};
+extern PanelSideEff g_SideManager[2 * SIDE_EFFECT_AMOUNT];
+
+static u32 fieldY;
+static u32 fieldLines;
+static u32 fieldHidden;
+
+static const char* const fWeatherNames[6] = {"", "SOL", "LLUVIA", "NIEVE", "TORMENTA DE ARENA", "VIENTOS FUERTES"};
+static const char* const fTerrainNames[5] = {"", "CAMPO ELECTRICO", "CAMPO DE HIERBA", "CAMPO DE NIEBLA", "CAMPO PSIQUICO"};
+struct FieldRowDef
+{
+    u8 id;
+    const char* name;
+};
+static const FieldRowDef fieldRows[] = {
+    {FLDEFF_TRICK_ROOM, "ESPACIO RARO"}, {FLDEFF_GRAVITY, "GRAVEDAD"}, {FLDEFF_WONDER_ROOM, "ZONA EXTRANA"},
+    {FLDEFF_MAGIC_ROOM, "ZONA MAGICA"}, {FLDEFF_WATER_SPORT, "HIDROCHORRO"}, {FLDEFF_MUD_SPORT, "CHAPOTEOLODO"}};
+// Efectos de campo de habilidades (auras y ruinas): el nombre sale del banco de habilidades
+static const u16 fieldAbilRows[6][2] = {{FLDEFF_DARK_AURA, ABIL_DARK_AURA}, {FLDEFF_FAIRY_AURA, ABIL_FAIRY_AURA},
+                                        {FLDEFF_VESSEL_OF_RUIN, ABIL_VESSEL_OF_RUIN}, {FLDEFF_SWORD_OF_RUIN, ABIL_SWORD_OF_RUIN},
+                                        {FLDEFF_TABLETS_OF_RUIN, ABIL_TABLETS_OF_RUIN}, {FLDEFF_BEADS_OF_RUIN, ABIL_BEADS_OF_RUIN}};
+struct SideRowDef
+{
+    u8 eff;
+    u8 kind;            // 0 turnos, 1 pantalla (el rival no enseña lo que queda), 2 trampa (capas)
+    const char* name;
+};
+static const SideRowDef sideRowDefs[] = {
+    {SIDEEFF_REFLECT, 1, "REFLEJO"}, {SIDEEFF_LIGHT_SCREEN, 1, "PANT. LUZ"}, {SIDEEFF_TAILWIND, 0, "VTO. AFIN"},
+    {SIDEEFF_SPIKES, 2, "PUAS"}, {SIDEEFF_TOXIC_SPIKES, 2, "PUAS TOX."}, {SIDEEFF_STEALTH_ROCK, 2, "TRAMPA ROCAS"},
+    {SIDEEFF_STICKY_WEB, 2, "RED VISCOSA"}, {SIDEEFF_SAFEGUARD, 0, "V. SAGRADO"}, {SIDEEFF_MIST, 0, "NEBLINA"},
+    {SIDEEFF_LUCKY_CHANT, 0, "CONJURO"}, {SIDEEFF_WIDE_GUARD, 0, "VASTAGUARDIA"}, {SIDEEFF_QUICK_GUARD, 0, "ANTICIPO"},
+    {SIDEEFF_RAINBOW, 0, "ARCOIRIS"}, {SIDEEFF_SEA_OF_FIRE, 0, "MAR DE LLAMAS"}, {SIDEEFF_SWAMP, 0, "PANTANO"}};
+#define SIDE_ROW_COUNT (sizeof(sideRowDefs) / sizeof(sideRowDefs[0]))
+#define FIELD_Y_LAST 155        // ultima fila que cabe (la leyenda va en y 166 y el pie en 176)
+
+// Ficha de turnos a la derecha: "3 TURNOS" (quedan, verde) o "TURNO 3" (en curso, naranja) o texto suelto
+static void FieldTurns(int xr, int y, u32 n, bool elapsed)
+{
+    char b[16];
+    char* e;
+    if (elapsed)
+    {
+        e = WinCat(b, "TURNO ");
+        WinUtoa(n, e);
+        fieldHidden = 1;
+    }
+    else
+    {
+        e = WinUtoa(n, b);
+        WinCat(e, n == 1 ? " TURNO" : " TURNOS");
+    }
+    WinText(xr - (int)TextWidth(b), y, b, elapsed ? W_WARN : W_UP);
+}
+
+static bool FieldRivalSet(u8 setterPlus1, u32 ownId)
+{
+    if (!setterPlus1)
+        return false;
+    return ((u32)(setterPlus1 - 1) >= 12) != (ownId >= 12);
+}
+
+// Una fila de ancho completo. kind: 0 sin ficha, 1 quedan n, 2 turno en curso n, 3 sin limite, 4 anulado
+static void FieldRow(const char* label, const char* name, u32 kind, u32 n)
+{
+    int y = (int)fieldY;
+    if (y > FIELD_Y_LAST)
+        return;
+    WinFill(14, y, 228, 9, W_ROW);
+    if (label)
+        WinText(18, y + 1, label, W_DIM);
+    WinText(66, y + 1, name, W_WHITE);
+    if (kind == 1 || kind == 2)
+        FieldTurns(240, y + 1, n, kind == 2);
+    else if (kind == 3)
+        WinText(240 - (int)TextWidth("SIN LIMITE"), y + 1, "SIN LIMITE", W_UP);
+    else if (kind == 4)
+        WinText(240 - (int)TextWidth("ANULADO"), y + 1, "ANULADO", W_DIM);
+    fieldY += 9;
+    ++fieldLines;
+}
+
+// Una columna de lado (propio o rival): efectos con sus turnos o capas
+static void FieldSideCol(u32 side, bool rivalSide, int x0, int y0)
+{
+    int y = y0;
+    u32 total = 0, shown = 0;
+    for (u32 k = 0; k < SIDE_ROW_COUNT; ++k)
+    {
+        const SideRowDef* d = &sideRowDefs[k];
+        const PanelSideEff* e = &g_SideManager[side * SIDE_EFFECT_AMOUNT + d->eff];
+        if (!e->count)
+            continue;
+        ++total;
+        if (y > FIELD_Y_LAST)
+            continue;
+        WinFill(x0, y, 114, 9, W_ROW);
+        char nm[24];
+        char* t = WinCat(nm, d->name);
+        if (d->kind == 2 && e->count > 1)
+        {
+            t = WinCat(t, " X");
+            WinUtoa(e->count, t);
+        }
+        WinText(x0 + 3, y + 1, nm, W_WHITE);
+        u32 mx = Condition_GetTurnMax(e->cd);
+        if (mx)
+        {
+            if (rivalSide && d->kind == 1)
+                FieldTurns(x0 + 111, y + 1, e->turnCounter + 1, true);
+            else
+                FieldTurns(x0 + 111, y + 1, mx > e->turnCounter ? mx - e->turnCounter : 0, false);
+        }
+        ++shown;
+        y += 9;
+    }
+    if (!total)
+        WinText(x0 + 3, y + 1, "SIN EFECTOS", W_GREY);
+    else if (shown < total)
+        WinText(x0 + 3, y + 1, "...", W_DIM);
+}
+
+static void WinDrawField()
+{
+    u32 ownId = BattleMon_GetID(winMons[0]);
+    FSFile f;
+    finit(&f);
+    b32 isOpen = romfs_fopen(&f, "a/0/0/2");
+    WinSetPal(true, 0xff, 0xff, 100);
+    WinPutPal();
+    WinFill(0, 16, 256, 176, W_DARK);
+    WinFill(6, 17, 244, 172, W_ACCENT);
+    WinFill(7, 18, 242, 170, W_BODY);
+    WinFill(7, 18, 242, 11, W_HEAD);
+    WinText(12, 21, "CAMPO", W_WHITE);
+    WinText(244 - (int)TextWidth("PUBLICO"), 21, "PUBLICO", W_ACCENT);
+
+    fieldY = 32;
+    fieldLines = 0;
+    fieldHidden = 0;
+    BattleFieldExt* bf = g_BattleField;
+    if (bf)
+    {
+        // Clima (con quien lo sostiene si es permanente)
+        u32 w = bf->weather;
+        if (w && w < 6)
+        {
+            bool ext = bf->extremeWeatherMons && (w == WEATHER_SUN || w == WEATHER_RAIN || w == WEATHER_STRONGWINDS);
+            const char* nm = fWeatherNames[w];
+            if (ext && w == WEATHER_SUN)
+                nm = "SOL INTENSO";
+            else if (ext && w == WEATHER_RAIN)
+                nm = "LLUVIA INTENSA";
+            ServerFlow* sf = WinServerFlow();
+            u32 kind = 1, n = bf->weatherTurns;
+            if (sf && ServerEvent_GetWeather(sf) != w)
+                kind = 4;
+            else if (n == INFINITE_FIELD_TURNS)
+                kind = 3;
+            else if (FieldRivalSet(g_PanelWeatherSetter, ownId) && g_PanelWeatherInit >= n)
+            {
+                kind = 2;
+                n = (u32)g_PanelWeatherInit - n + 1;
+            }
+            FieldRow("CLIMA", nm, kind, n);
+            if (ext)
+                for (u32 i = 0; i < winCount; ++i)
+                {
+                    u32 ab = winMons[i]->currentAbility ? winMons[i]->currentAbility : winMons[i]->ability;
+                    if (ab == ABIL_DESOLATE_LAND || ab == ABIL_PRIMORDIAL_SEA || ab == ABIL_DELTA_STREAM)
+                    {
+                        char who[40];
+                        char* e = WinCat(who, "SOSTENIDO POR ");
+                        WinLoadText(&f, isOpen, 90, winMons[i]->species, e, 20);
+                        FieldRow(nullptr, who, 0, 0);
+                        break;
+                    }
+                }
+        }
+        // Terreno
+        u32 t = bf->terrain;
+        if (t >= 1 && t <= 4)
+        {
+            u32 kind = 1, n = 0;
+            u32 tm = Condition_GetTurnMax(bf->conditionData[FLDEFF_TERRAIN]);
+            u32 tc = bf->turnCount[FLDEFF_TERRAIN];
+            if (bf->terrainTurns == INFINITE_FIELD_TURNS || !tm)
+                kind = 3;
+            else if (FieldRivalSet(g_PanelTerrainSetter, ownId))
+            {
+                kind = 2;
+                n = tc + 1;
+            }
+            else
+                n = tm > tc ? tm - tc : 0;
+            FieldRow("TERRENO", fTerrainNames[t], kind, n);
+        }
+        // Resto del campo entero
+        const char* label = "CAMPO";
+        for (u32 k = 0; k < sizeof(fieldRows) / sizeof(fieldRows[0]); ++k)
+        {
+            u32 id = fieldRows[k].id;
+            if (!bf->effectEnableFlags[id])
+                continue;
+            u32 tm = Condition_GetTurnMax(bf->conditionData[id]);
+            u32 tc = bf->turnCount[id];
+            FieldRow(label, fieldRows[k].name, tm ? 1 : 0, tm > tc ? tm - tc : 0);
+            label = nullptr;
+        }
+        for (u32 k = 0; k < 6; ++k)
+        {
+            if (!bf->effectEnableFlags[fieldAbilRows[k][0]])
+                continue;
+            char nm[28];
+            WinLoadText(&f, isOpen, 374, fieldAbilRows[k][1], nm, sizeof(nm));
+            FieldRow(label, nm, 0, 0);
+            label = nullptr;
+        }
+    }
+    if (isOpen)
+        romfs_fclose(&f);
+
+    // Lados: TU LADO / LADO RIVAL
+    u32 ownSide = ownId >= 12 ? 1 : 0;
+    bool anySide = false;
+    for (u32 i = 0; i < 2 * SIDE_EFFECT_AMOUNT; ++i)
+        if (g_SideManager[i].count)
+            anySide = true;
+    if (anySide)
+    {
+        int y = (int)fieldY + (fieldLines ? 3 : 0);
+        WinText(14, y, "TU LADO", W_ACCENT);
+        WinText(134, y, "LADO RIVAL", W_ACCENT);
+        WinFill(128, y, 1, FIELD_Y_LAST + 9 - y, W_GREY);
+        FieldSideCol(ownSide, false, 14, y + 10);
+        FieldSideCol(1 - ownSide, true, 132, y + 10);
+    }
+    else if (!fieldLines)
+        WinText(128 - (int)TextWidth("SIN EFECTOS EN EL CAMPO") / 2, 90, "SIN EFECTOS EN EL CAMPO", W_DIM);
+    if (fieldHidden)
+        WinText(12, 166, "TURNO N: DURACION OCULTA DEL RIVAL", W_DIM);
+
+    WinText(12, 176, "SELECT: CERRAR", W_DIM);
+    WinText(170, 176, "L R: CAMBIAR", W_DIM);
+}
 static void WinDrawPage()
 {
+    if (winSel >= winCount)
+    {
+        WinDrawField();
+        return;
+    }
     BattleMon* mon = winMons[winSel];
     bool own = winOwnFlag[winSel] != 0;
     PartyPkm* src = BattleMon_GetSrcData(mon);
@@ -1458,15 +1848,49 @@ static void WinDrawPage()
         WinText(242 - (int)TextWidth(mult), y + 1, mult, level > 0 ? W_UP : (level < 0 ? W_DOWN : W_DIM));
     }
 
+    // hasta tres lineas (y 147, 155, 163): la de la habilidad, el clima y las demas fuentes (Don Floral, Mas/Menos, Ruinas)
+    const char* nLab[3];
+    char nTxt[3][40];
+    u8 nCol[3];
+    u32 nn = 0;
     if (effCol && eff[0])
     {
-        WinText(12, 154, "EFECTO", W_DIM);
-        WinText(56, 154, eff, effCol);
+        nLab[nn] = "EFECTO";
+        WinCat(nTxt[nn], eff);
+        nCol[nn++] = effCol;
+    }
+    if (own && ctx.wx)
+    {
+        nLab[nn] = "CLIMA";
+        WinCat(nTxt[nn], ctx.wx == 1 ? "ARENA Y TIPO ROCA: D.ESP X1.5" : "NIEVE Y TIPO HIELO: DEF X1.5");
+        nCol[nn++] = W_UP;
+    }
+    if (own && ctx.fg && nn < 3)
+    {
+        nLab[nn] = ctx.fg == 1 ? "EFECTO" : "ALIADO";
+        WinCat(nTxt[nn], "DON FLORAL: ATQ Y D.ESP X1.5");
+        nCol[nn++] = W_UP;
+    }
+    if (own && ctx.plus && nn < 3)
+    {
+        nLab[nn] = "EFECTO";
+        WinCat(nTxt[nn], "MAS/MENOS: A.ESP X1.5");
+        nCol[nn++] = W_UP;
+    }
+    if (own && ctx.ruin && nn < 3)
+    {
+        nLab[nn] = "RUINAS";
+        WinCat(EffAppendStats(nTxt[nn], ctx.ruin, 0), " X0.75");
+        nCol[nn++] = W_DOWN;
+    }
+    for (u32 i = 0; i < nn; ++i)
+    {
+        WinText(12, 147 + (int)i * 8, nLab[i], W_DIM);
+        WinText(56, 147 + (int)i * 8, nTxt[i], nCol[i]);
     }
 
     WinText(12, 176, "SELECT: CERRAR", W_DIM);
-    if (winCount > 1)
-        WinText(170, 176, "L R: CAMBIAR", W_DIM);
+    WinText(170, 176, "L R: CAMBIAR", W_DIM);
 }
 
 static void WinWriteMap(b32 show)
@@ -1614,12 +2038,13 @@ static void WinFrame()
         WinClose();
         return;
     }
-    if (winCount > 1 && (keys & (KEY_L | KEY_R)))
+    if (keys & (KEY_L | KEY_R))
     {
+        u32 pages = (u32)winCount + 1;     // los Pokemon del campo y despues CAMPO
         if (keys & KEY_R)
-            winSel = (u8)(((u32)winSel + 1) % (u32)winCount);
+            winSel = (u8)(((u32)winSel + 1) % pages);
         else
-            winSel = (u8)(((u32)winSel + (u32)winCount - 1) % (u32)winCount);
+            winSel = (u8)(((u32)winSel + pages - 1) % pages);
         WinDrawPage();
     }
 }

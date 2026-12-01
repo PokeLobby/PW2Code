@@ -172,6 +172,12 @@ extern "C" b32 SearchArray(const u32* const arr, const u32 arrSize, const u32 va
 // This code disregards the hardcoded instance of the data
 BattleFieldExt* g_BattleField;
 
+// Hack PokeLobby (streamers-serie-2#31): quien puso el clima y el campo (slot + 1, 0 = desconocido) y los turnos con que
+// empezo el clima; solo los lee la pagina CAMPO de la ventana de estado (StatPanel.cpp). Se ponen a cero en BattleField_InitCore.
+u8 g_PanelWeatherSetter;
+u8 g_PanelWeatherInit;
+u8 g_PanelTerrainSetter;
+
 // Hack PokeLobby (lote 3): slot del Pokemon que esta ejecutando una accion de ataque (para Pataleta)
 static u32 g_ActionSlot = 31;
 
@@ -2169,6 +2175,9 @@ extern "C" void THUMB_BRANCH_BattleField_InitCore(BattleFieldExt * battleField, 
     battleField->weatherTurns = INFINITE_FIELD_TURNS;
     battleField->terrain = 0;
     battleField->terrainTurns = INFINITE_FIELD_TURNS;
+    g_PanelWeatherSetter = 0;
+    g_PanelWeatherInit = 0;
+    g_PanelTerrainSetter = 0;
 
     for (FIELD_EFFECT currentEffect = FLDEFF_WEATHER; currentEffect < FIELD_EFFECT_AMOUNT; ++currentEffect) {
         BattleField_ClearFactorWork(battleField, currentEffect);
@@ -2500,6 +2509,7 @@ extern "C" b32 THUMB_BRANCH_BattleHandler_AddFieldEffect(ServerFlow * serverFlow
         if (!ServerControl_ChangeTerrain(serverFlow, terrain, turns)) {
             return 0;
         }
+        g_PanelTerrainSetter = (u8)(pokemonSlot + 1);
     }
 
     if (!prevTerrain && !ServerControl_FieldEffectCore(serverFlow, params->effect, params->condData, params->addDependPoke))
@@ -2937,6 +2947,8 @@ extern "C" b32 THUMB_BRANCH_BattleHandler_ChangeWeather(ServerFlow * serverFlow,
             }
             else {
                 ChangeWeather(serverFlow, params->weather, params->turn, params->field_7);
+                g_PanelWeatherSetter = (u8)((params->header.flags << 19 >> 27) + 1);
+                g_PanelWeatherInit = (u8)BattleField_GetWeatherTurns();
                 BattleHandler_SetString(serverFlow, &params->exStr);
             }
 
@@ -3224,7 +3236,7 @@ extern "C" void THUMB_BRANCH_SAFESTACK_BattleSideStatus_TurnCheck(void(* endMess
             if (sideEffect->count && sideEffect->condData.status == 2) {
 
                 ++sideEffect->turnCounter;
-                if (sideEffect->turnCounter >= sideEffect->condData.turncount)
+                if (sideEffect->turnCounter >= Condition_GetTurnMax(sideEffect->condData))
                 {
                     BattleEventItem_Remove(sideEffect->item);
                     BattleSideEffect_Clear(sideEffect);
