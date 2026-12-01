@@ -1679,6 +1679,31 @@ static bool WinScreens(BattleMon* mon, bool own, char* out, u32* mask, u32* turn
     return true;
 }
 
+// --- Linea ATACA: pantallas del bando contrario (streamers-serie-2#31) --------------------------------------
+// Las pantallas del bando CONTRARIO al del Pokemon mostrado bajan el dano que este hace (no en critico). Ninguna habilidad
+// las salta en este motor (Allanamiento solo ignora Sustituto: BattleEngine.cpp/.S, el manejador de Reflejo no mira al atacante).
+// mask = bits de las filas del atacante afectadas (1 << 0 ATQ, 1 << 2 A.ESP). Mismo factor que WinScreens.
+static bool WinAttackScreens(BattleMon* mon, char* out, u32* mask)
+{
+    u32 foe = BattleMon_GetID(mon) >= 12 ? 0 : 1;
+    bool r = g_SideManager[foe * SIDE_EFFECT_AMOUNT + SIDEEFF_REFLECT].count != 0;
+    bool l = g_SideManager[foe * SIDE_EFFECT_AMOUNT + SIDEEFF_LIGHT_SCREEN].count != 0;
+    if (!r && !l)
+        return false;
+    u32 style = (winCore && winCore->mainModule) ? (u32)BtlSetup_GetBattleStyle(winCore->mainModule) : 0;
+    bool multi = style == BTL_STYLE_DOUBLE || style == BTL_STYLE_TRIPLE;
+    char* e;
+    if (r && l)
+        e = WinCat(out, "CONTRA PANTALLAS: DANO ");
+    else if (r)
+        e = WinCat(out, "CONTRA REFLEJO: DANO FISICO ");
+    else
+        e = WinCat(out, "CONTRA PANT. LUZ: DANO ESP. ");
+    WinCat(e, multi ? "X0.66" : "X0.5");
+    *mask = (r ? 1u : 0u) | (l ? 4u : 0u);
+    return true;
+}
+
 static void WinDrawPage()
 {
     if (winSel >= winCount)
@@ -1843,6 +1868,9 @@ static void WinDrawPage()
     u32 scrMask = 0, scrTurns = 0;
     bool scrElapsed = false;
     bool scr = WinScreens(mon, own, scrTxt, &scrMask, &scrTurns, &scrElapsed);
+    char atkTxt[40];
+    u32 atkMask = 0;
+    bool atk = WinAttackScreens(mon, atkTxt, &atkMask);
 
     for (int i = 0; i < 7; ++i)
     {
@@ -1851,7 +1879,7 @@ static void WinDrawPage()
         if (level > 6) level = 6;
         if (level < -6) level = -6;
         WinFill(14, y, 228, 9, W_ROW);
-        WinText(18, y + 1, winStatNames[i], ((scrMask >> i) & 1) ? W_UP : W_WHITE);
+        WinText(18, y + 1, winStatNames[i], ((scrMask >> i) & 1) ? W_UP : (((atkMask >> i) & 1) ? W_STATUS : W_WHITE));
         if (own && i < 5)
         {
             char num[8];
@@ -1893,7 +1921,7 @@ static void WinDrawPage()
         WinText(242 - (int)TextWidth(mult), y + 1, mult, level > 0 ? W_UP : (level < 0 ? W_DOWN : W_DIM));
     }
 
-    // hasta tres lineas (y 147, 155, 163; la cuarta pisaria el pie). Prioridad: EFECTO (habilidad), LADO (pantallas), CLIMA,
+    // hasta tres lineas (y 147, 155, 163; la cuarta pisaria el pie). Prioridad: EFECTO (habilidad), LADO (pantallas), ATACA (pantallas contrarias), CLIMA,
     // y despues Don Floral, Mas/Menos y Ruinas: si coinciden mas de tres, las ultimas se caen
     const char* nLab[3];
     char nTxt[3][40];
@@ -1914,6 +1942,12 @@ static void WinDrawPage()
         nTurn[nn] = scrTurns;
         nEl[nn] = scrElapsed;
         nCol[nn++] = own ? W_UP : W_DOWN;
+    }
+    if (atk && nn < 3)
+    {
+        nLab[nn] = "ATACA";
+        WinCat(nTxt[nn], atkTxt);
+        nCol[nn++] = W_STATUS;
     }
     if (own && ctx.wx && nn < 3)
     {
