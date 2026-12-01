@@ -13,10 +13,15 @@
 // anfitrion se debilita o deja el campo, el portador se libera.
 // work[0] -> the battle slot of the Dondozo
 // work[1] -> the index where the Dondozo slot is stored in the "pairedDondozos" array, plus one
-// Anfitriones (streamers-serie-2#30): solo estas 19 especies, en su forma base (forma 0), pueden acoger al portador
+// Anfitriones (streamers-serie-2#30): 45 especies, solo en su forma base (forma 0). Regla: evolucion final sin categoria
+// (ni legendario, mitico, ultraente ni paradoja), no mega, PS >= 90, Vel <= 65, max(Atq, AtEsp) <= 110, total 460-570.
+// Clefable, Slowbro, Muk, Lapras, Vaporeon, Snorlax, Umbreon, Slowking, Blissey, Swampert, Swalot, Wailord, Whiscash, Tropius,
+// Walrein, Relicanth, Torterra, Gastrodon, Abomasnow, Lickilicky, Tangrowth, Musharna, Throh, Amoonguss, Jellicent, Alomomola,
+// Beartic, Stunfisk, Bouffalant, Aromatisse, Aurorus, Sylveon, Oranguru, Greedent, Coalossal, Appletun, Arctozolt, Arctovish,
+// Wyrdeer, Oinkologne, Garganacl, Bellibolt, Dondozo, Farigiraf, Dudunsparce
 static const u16 kCommanderHosts[] = {
-    89, 131, 143, 242, 260, 321, 369, 463, 465, 518,   // Muk, Lapras, Snorlax, Blissey, Swampert, Wailord, Relicanth, Lickilicky, Tangrowth, Musharna
-    593, 699, 839, 842, 934, 939, 977, 981, 982        // Jellicent, Aurorus, Coalossal, Appletun, Garganacl, Bellibolt, Dondozo, Farigiraf, Dudunsparce
+    36, 80, 89, 131, 134, 143, 197, 199, 242, 260, 317, 321, 340, 357, 365, 369, 389, 423, 460, 463, 465, 518, 538,
+    591, 593, 594, 614, 618, 626, 683, 699, 700, 765, 820, 839, 842, 881, 883, 899, 916, 934, 939, 977, 981, 982
 };
 static bool CommanderHostIsListed(const BattleMon* mon) {
     if (mon->form != 0) {
