@@ -979,6 +979,7 @@ __attribute__((optimize("no-jump-tables"))) static bool EffRowActive(EffCtx* c, 
     return true;       // EC_ITEM
 }
 
+extern "C" b32 AbilityCantBeNeutralized(u32 ability);
 static void EffInit(EffCtx* c, BattleMon* mon)
 {
     c->mon = mon;
@@ -992,7 +993,7 @@ static void EffInit(EffCtx* c, BattleMon* mon)
     u32 ab = mon->currentAbility ? mon->currentAbility : mon->ability;
     c->item = WinAbilItem(BattleMon_GetID(mon), ab);
     // Bilis (CONDITION_GASTROACID) o Gas Reactivo: sin item la habilidad no actua (si no hay Gas Reactivo se da por activa)
-    c->nullified = BattleMon_CheckIfMoveCondition(mon, CONDITION_GASTROACID) || (!c->item && g_BattleField && g_BattleField->neutralizingGasMons > 0);
+    c->nullified = BattleMon_CheckIfMoveCondition(mon, CONDITION_GASTROACID) || (!c->item && g_BattleField && g_BattleField->neutralizingGasMons > 0 && !AbilityCantBeNeutralized(ab));
 }
 
 // Ruinas: {efecto de campo, habilidad}; el indice es la estadistica que bajan (ATQ Tablillas, DEF Espada, A.ESP Vasija, D.ESP Abalorios)

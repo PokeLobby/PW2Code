@@ -4142,6 +4142,10 @@ ABILITY abilityCantBeNeutralized[] = {
     ABIL_NEUTRALIZING_GAS,
     ABIL_AS_ONE_ICE,
     ABIL_AS_ONE_SHADOW,
+    // streamers-serie-2#30: Heroismo y Comandar no se apagan con Gas Reactivo; Constructor Total (cantsuppress, olvido)
+    ABIL_ZERO_TO_HERO,
+    ABIL_COMMANDER,
+    ABIL_POWER_CONSTRUCT,
 #if NEUTRALIZE_PARADOX_ABILITIES
     ABIL_PROTOSYNTHESIS,
     ABIL_QUARK_DRIVE,
