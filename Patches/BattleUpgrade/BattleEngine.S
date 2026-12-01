@@ -349,3 +349,29 @@ THUMB_BRANCH_LINK_ServerEvent_CheckOHKOHit_0x94:
     .size THUMB_BRANCH_LINK_ServerEvent_CheckOHKOHit_0x94, . - THUMB_BRANCH_LINK_ServerEvent_CheckOHKOHit_0x94
 
 #endif // GEN9_SHEER_COLD_ACCURACY
+
+@ EFFECT_SET_STAT (manejador del servidor 0x21AD048, Poder Truco, Cambio Tactico, Banco, Heroismo...): el servidor guarda la
+@ estadistica en 16 bits, pero la orden al cliente (SCQUE op 19, formato 0x33) llevaba el valor enmascarado a 8 bits
+@ (lsls r0,#24; lsrs r0,#24) antes de empaquetarlo: con mas de 255 el BattleMon del CLIENTE (el que lee la ventana de estado)
+@ se quedaba con valor-256 (Ataque 285 -> 29). El empaquetador ya admite 14 bits (and 0x3FFF) y el manejador del cliente
+@ (0x21B9170) lee 16: basta quitar las cinco mascaras (ATQ, DEF, A.ESP, D.ESP, VEL). streamers-serie-2#30/#31.
+FULL_COPY_167_0x21AD07E:
+    .hword 0x46C0, 0x46C0       @ nop; nop   (antes: lsls r0, r0, #24; lsrs r0, r0, #24)
+    .size FULL_COPY_167_0x21AD07E, . - FULL_COPY_167_0x21AD07E
+
+FULL_COPY_167_0x21AD0A4:
+    .hword 0x46C0, 0x46C0       @ nop; nop   (antes: lsls r0, r0, #24; lsrs r0, r0, #24)
+    .size FULL_COPY_167_0x21AD0A4, . - FULL_COPY_167_0x21AD0A4
+
+FULL_COPY_167_0x21AD0CA:
+    .hword 0x46C0, 0x46C0       @ nop; nop   (antes: lsls r0, r0, #24; lsrs r0, r0, #24)
+    .size FULL_COPY_167_0x21AD0CA, . - FULL_COPY_167_0x21AD0CA
+
+FULL_COPY_167_0x21AD0F0:
+    .hword 0x46C0, 0x46C0       @ nop; nop   (antes: lsls r0, r0, #24; lsrs r0, r0, #24)
+    .size FULL_COPY_167_0x21AD0F0, . - FULL_COPY_167_0x21AD0F0
+
+FULL_COPY_167_0x21AD116:
+    .hword 0x46C0, 0x46C0       @ nop; nop   (antes: lsls r0, r0, #24; lsrs r0, r0, #24)
+    .size FULL_COPY_167_0x21AD116, . - FULL_COPY_167_0x21AD116
+
