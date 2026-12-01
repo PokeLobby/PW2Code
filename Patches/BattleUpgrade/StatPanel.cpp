@@ -427,7 +427,8 @@ static void PanelUpdate(BtlvCore* core)
 //
 // Se pinta en BG3 del motor B (pantalla tactil): modo 0, BG3 de 4 bpp a 256x192 con teselas unicas
 // (una por celda, sin buffer en RAM: se escribe directo en VRAM con medias palabras) en zonas de la VRAM
-// del banco C que estan a cero (se comprueba al abrir; si no lo estan, no se abre). Mientras esta abierta:
+// del banco C que nadie usa (se comprueba al abrir: ningun BG visible las referencia; si no, no se abre ni se
+// enseña el aviso). Mientras esta abierta:
 //   - BG2 baja su prioridad (el BG3 de prioridad 0 queda por encima de BG0-2, que siguen activos: las filas 0-1
 //     de teselas del BG3 son transparentes y dejan ver el reloj), los OBJ y las ventanas del motor se apagan;
 //   - el menu de debajo no recibe nada: no se llama a la consulta original (ni botones ni tactil);
@@ -468,6 +469,8 @@ static void PanelUpdate(BtlvCore* core)
 static u8 winOpen = 0;
 static u8 winSel = 0;
 static u8 winCount = 0;
+static u8 winTick = 0;       // fotogramas del menu desde que se comprobo la VRAM
+static u8 winCanOpen = 0;    // ultimo resultado de WinZonesUnused (decide si se ve el aviso)
 static u8 winOwnFlag[WIN_MAX_MONS];
 static BattleMon* winMons[WIN_MAX_MONS];
 static u32 winSavedDispcnt;
@@ -2127,12 +2130,50 @@ static void WinAssertRegs()
     WinPutPal();
 }
 
-static b32 WinRangeZero(u32 off, u32 bytes)
+// La VRAM que escribe la ventana (teselas, mapa) y la paleta 14 estan "libres" si nadie las usa: BG3 apagado y
+// ningun BG visible del motor B (BG0-2, de texto) las referencia. Se mira el mapa de cada BG visible: su bloque de
+// mapa, el rango de cada tesela que nombra y su numero de paleta. Lo que haya debajo son restos de pantallas
+// anteriores (mochila, C-Gear...) que no se ven ni se volveran a leer sin cargarse de nuevo: se pisan.
+#define ENGB_BG0CNT 0x04001008
+static inline b32 WinOverlap(u32 a, u32 n, u32 b, u32 m)
 {
-    volatile u32* v = (volatile u32*)(WIN_BGVRAM + off);
-    for (u32 i = 0; i < bytes / 4; ++i)
-        if (v[i] != 0)
+    return a < b + m && b < a + n;
+}
+
+static b32 WinTouchesZones(u32 a, u32 n)
+{
+    return WinOverlap(a, n, WIN_TILE_OFF, 512 * 32) || WinOverlap(a, n, WIN_TILES2_OFF, WIN_TILES2_N * 32) ||
+           WinOverlap(a, n, WIN_MAP_OFF, 24 * 32 * 2);
+}
+
+static b32 WinZonesUnused(u32 dispcnt)
+{
+    if (dispcnt & ((1u << 30) | (1u << 11)))
+        return 0;                       // paletas extendidas de BG o BG3 ya encendido
+    u32 mode = dispcnt & 7;
+    for (u32 b = 0; b < 3; ++b)
+    {
+        if (!(dispcnt & (0x100u << b)))
+            continue;
+        if (b == 2 && mode != 0 && mode != 1 && mode != 3)
+            return 0;                   // BG2 visible que no es de texto: no se sabe leer
+        u32 cnt = *(volatile u16*)(ENGB_BG0CNT + b * 2);
+        u32 cb = ((cnt >> 2) & 15) * 0x4000, sb = ((cnt >> 8) & 31) * 0x800;
+        u32 tsz = (cnt & 0x80) ? 64 : 32;
+        u32 sizeBits = cnt >> 14;
+        u32 n = (sizeBits == 0 ? 1 : (sizeBits == 3 ? 4 : 2)) * 1024;
+        if (WinTouchesZones(sb, n * 2))
             return 0;
+        volatile u16* map = (volatile u16*)(WIN_BGVRAM + sb);
+        for (u32 i = 0; i < n && sb + i * 2 < 0x20000; ++i)
+        {
+            u32 e = map[i];
+            if (tsz == 32 && (e >> 12) == WIN_PALNUM)
+                return 0;
+            if (WinTouchesZones(cb + (e & 0x3ff) * tsz, tsz))
+                return 0;
+        }
+    }
     return 1;
 }
 
@@ -2184,9 +2225,14 @@ static void WinOpen(BtlvCore* core)
     u32 dispcnt = *(volatile u32*)ENGB_DISPCNT;
     if (dispcnt & (1u << 30))
         return;                       // paletas extendidas de BG: no es el modo que usa el juego
-    if (!WinRangeZero(WIN_TILE_OFF, 512 * 32) || !WinRangeZero(WIN_TILES2_OFF, WIN_TILES2_N * 32) ||
-        !WinRangeZero(WIN_MAP_OFF, 24 * 32 * 2))
-        return;                       // la VRAM necesaria no esta libre: no se abre
+    if (!WinZonesUnused(dispcnt))
+        return;                       // algun BG visible usa esa VRAM o la paleta 14: no se abre
+    {
+        // la tesela 0 (filas del reloj, transparentes) no se escribe despues: que no tenga restos
+        volatile u32* t0 = (volatile u32*)(WIN_BGVRAM + WIN_TILE_OFF);
+        for (u32 i = 0; i < 8; ++i)
+            t0[i] = 0;
+    }
     WinBuildList(core);
     PanelClear();                     // fuera el aviso mientras dure
     panelWarm = 0;
@@ -2227,6 +2273,7 @@ static void WinClose()
     volatile u16* p = (volatile u16*)(ENGB_BGPAL + WIN_PALNUM * 32);
     for (u32 i = 0; i < 16; ++i)
         p[i] = winSavedPal[i];
+    winTick = 0;
     panelWarm = PANEL_READY_FRAMES;   // las pastillas vuelven en el acto
 }
 
@@ -2253,6 +2300,7 @@ static void WinFrame()
 
 extern "C" void StatPanelHide()
 {
+    winTick = 0;
     WinClose();
     PanelClear();
     panelWarm = 0;
@@ -2278,9 +2326,17 @@ extern "C" u32 THUMB_BRANCH_LINK_BattleClient_ActionSelect_Root_0x10E(BtlvCore* 
         ++panelWarm;
     else
     {
-        PanelUpdate(btlCore);
-        if (GCTX_HIDGetPressedKeys() & KEY_SELECT)
-            WinOpen(btlCore);
+        // El aviso solo se enseña si la ventana puede abrir (se mira cada 8 fotogramas y al volver al menu)
+        if ((winTick++ & 7) == 0)
+            winCanOpen = WinZonesUnused(*(volatile u32*)ENGB_DISPCNT);
+        if (!winCanOpen)
+            PanelClear();
+        else
+        {
+            PanelUpdate(btlCore);
+            if (GCTX_HIDGetPressedKeys() & KEY_SELECT)
+                WinOpen(btlCore);
+        }
     }
     return result;
 }
