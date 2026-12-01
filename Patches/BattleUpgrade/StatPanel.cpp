@@ -1681,10 +1681,14 @@ static bool WinScreens(BattleMon* mon, bool own, char* out, u32* mask, u32* turn
 
 // --- Linea ATACA: pantallas del bando contrario (streamers-serie-2#31) --------------------------------------
 // Las pantallas del bando CONTRARIO al del Pokemon mostrado bajan el dano que este hace (no en critico). Ninguna habilidad
-// las salta en este motor (Allanamiento solo ignora Sustituto: BattleEngine.cpp/.S, el manejador de Reflejo no mira al atacante).
+// las salta salvo Allanamiento (ver abajo).
 // mask = bits de las filas del atacante afectadas (1 << 0 ATQ, 1 << 2 A.ESP). Mismo factor que WinScreens.
-static bool WinAttackScreens(BattleMon* mon, char* out, u32* mask)
+static bool WinAttackScreens(BattleMon* mon, bool own, char* out, u32* mask)
 {
+    // Allanamiento (151) atraviesa Reflejo/Pantalla de Luz (skip check de EventAddInfiltrator, ovl167 0x21c20ad): en la ficha propia
+    // sobra la linea; en la del rival se deja para no delatar la habilidad
+    if (own && (mon->currentAbility ? mon->currentAbility : mon->ability) == 151)
+        return false;
     u32 foe = BattleMon_GetID(mon) >= 12 ? 0 : 1;
     bool r = g_SideManager[foe * SIDE_EFFECT_AMOUNT + SIDEEFF_REFLECT].count != 0;
     bool l = g_SideManager[foe * SIDE_EFFECT_AMOUNT + SIDEEFF_LIGHT_SCREEN].count != 0;
@@ -1870,7 +1874,7 @@ static void WinDrawPage()
     bool scr = WinScreens(mon, own, scrTxt, &scrMask, &scrTurns, &scrElapsed);
     char atkTxt[40];
     u32 atkMask = 0;
-    bool atk = WinAttackScreens(mon, atkTxt, &atkMask);
+    bool atk = WinAttackScreens(mon, own, atkTxt, &atkMask);
 
     for (int i = 0; i < 7; ++i)
     {
