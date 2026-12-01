@@ -13,15 +13,29 @@
 // anfitrion se debilita o deja el campo, el portador se libera.
 // work[0] -> the battle slot of the Dondozo
 // work[1] -> the index where the Dondozo slot is stored in the "pairedDondozos" array, plus one
-// Solo Dondozo (especie 977 en el hack) puede acoger al portador, como en el juego original
-#define COMMANDER_HOST_SPECIES 977
+// Anfitriones (streamers-serie-2#30): solo estas 19 especies, en su forma base (forma 0), pueden acoger al portador
+static const u16 kCommanderHosts[] = {
+    89, 131, 143, 242, 260, 321, 369, 463, 465, 518,   // Muk, Lapras, Snorlax, Blissey, Swampert, Wailord, Relicanth, Lickilicky, Tangrowth, Musharna
+    593, 699, 839, 842, 934, 939, 977, 981, 982        // Jellicent, Aurorus, Coalossal, Appletun, Garganacl, Bellibolt, Dondozo, Farigiraf, Dudunsparce
+};
+static bool CommanderHostIsListed(const BattleMon* mon) {
+    if (mon->form != 0) {
+        return false;
+    }
+    for (u32 i = 0; i < sizeof(kCommanderHosts) / sizeof(kCommanderHosts[0]); i++) {
+        if (kCommanderHosts[i] == mon->species) {
+            return true;
+        }
+    }
+    return false;
+}
 static bool IsValidCommanderHost(ServerFlow * serverFlow, u32 pokemonSlot, u32 hostSlot) {
     if (hostSlot >= 24 || pokemonSlot >= 24 || hostSlot == pokemonSlot ||
         !MainModule_IsAllyMonID(pokemonSlot, hostSlot)) {
         return false;
     }
     BattleMon* hostMon = PokeCon_GetBattleMon(serverFlow->pokeCon, hostSlot);
-    return hostMon && hostMon->species == COMMANDER_HOST_SPECIES &&
+    return hostMon && CommanderHostIsListed(hostMon) &&
         Handler_PokeIDToPokePos(serverFlow, hostSlot) != NULL_BATTLE_POS &&
         !BattleMon_IsFainted(hostMon) &&
         !BattleField_IsDondozoPaired(hostSlot) &&
