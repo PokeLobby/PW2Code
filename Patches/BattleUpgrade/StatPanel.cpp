@@ -972,7 +972,8 @@ __attribute__((optimize("no-jump-tables"))) static bool EffRowActive(EffCtx* c, 
         u32 sp = m->species;
         if (cond == EC_SP132)
             return sp == 132 && !BattleMon_TransformCheck(m);
-        u32 lo = cond == EC_SP25 ? 25 : cond == EC_SP104 ? 104 : cond == EC_SP366 ? 366 : 380;
+        static const u16 spLo[] = {25, 104, 366, 0, 380};      // EC_SP25, SP104, SP366, SP132 (arriba), SP380
+        u32 lo = spLo[cond - EC_SP25];
         return sp == lo || (sp == lo + 1 && (cond == EC_SP104 || cond == EC_SP380));
     }
     return true;       // EC_ITEM
@@ -1251,15 +1252,12 @@ __attribute__((optimize("no-jump-tables"))) static u8 WinEffectLine(BattleMon* m
             }
         }
     }
-    if (own && ctx && ab && ctx->nullified)
+    // habilidad anulada (Bilis, Gas Reactivo) e Ilusion activa (en la ficha propia se ven los datos reales)
+    bool nul = ctx && ab && ctx->nullified;
+    if (nul || (own && (mon->flags & 0x40)))
     {
-        WinCat(out, "HABILIDAD ANULADA");
-        return W_WARN;
-    }
-    if (own && (mon->flags & 0x40))      // Ilusion activa: en la ficha propia se ven los datos reales
-    {
-        WinCat(out, "ILUSION ACTIVA");
-        return W_UP;
+        WinCat(out, nul ? "HABILIDAD ANULADA" : "ILUSION ACTIVA");
+        return nul ? W_WARN : W_UP;
     }
     bool mega = false;
     if (ab == ABIL_SCHOOLING || ab == ABIL_ZERO_TO_HERO)
@@ -1740,26 +1738,33 @@ static bool WinScreens(BattleMon* mon, bool own, char* out, u32* mask, u32* turn
 // mask = bits de las filas del atacante afectadas (1 << 0 ATQ, 1 << 2 A.ESP). Mismo factor que WinScreens.
 static bool WinAttackScreens(BattleMon* mon, bool own, char* out, u32* mask)
 {
+    // Quemadura: el motor reduce a la mitad el DANO fisico del quemado (CalcDamage), salvo con Agallas; en el rival se
+    // ensena siempre (su habilidad no se delata). Reflejo + quemadura: una sola linea
+    bool burn = BattleMon_GetStatus(mon) == CONDITION_BURN && !(own && BattleMon_GetValue(mon, VALUE_EFFECTIVE_ABILITY) == ABIL_GUTS);
     // Allanamiento (151) atraviesa Reflejo/Pantalla de Luz (skip check de EventAddInfiltrator, ovl167 0x21c20ad): en la ficha propia
     // sobra la linea; en la del rival se deja para no delatar la habilidad
-    if (own && (mon->currentAbility ? mon->currentAbility : mon->ability) == 151)
-        return false;
     u32 foe = BattleMon_GetID(mon) >= 12 ? 0 : 1;
-    bool r = g_SideManager[foe * SIDE_EFFECT_AMOUNT + SIDEEFF_REFLECT].count != 0;
-    bool l = g_SideManager[foe * SIDE_EFFECT_AMOUNT + SIDEEFF_LIGHT_SCREEN].count != 0;
-    if (!r && !l)
+    bool r = false, l = false;
+    if (!(own && (mon->currentAbility ? mon->currentAbility : mon->ability) == 151))
+    {
+        r = g_SideManager[foe * SIDE_EFFECT_AMOUNT + SIDEEFF_REFLECT].count != 0;
+        l = g_SideManager[foe * SIDE_EFFECT_AMOUNT + SIDEEFF_LIGHT_SCREEN].count != 0;
+    }
+    if (!r && !l && !burn)
         return false;
     u32 style = (winCore && winCore->mainModule) ? (u32)BtlSetup_GetBattleStyle(winCore->mainModule) : 0;
     bool multi = style == BTL_STYLE_DOUBLE || style == BTL_STYLE_TRIPLE;
     char* e;
-    if (r && l)
+    if (burn)
+        e = WinCat(out, r ? "QUEMADO Y REFLEJO: FISICO " : "QUEMADO: FISICO ");
+    else if (r && l)
         e = WinCat(out, "CONTRA PANTALLAS: DANO ");
     else if (r)
         e = WinCat(out, "CONTRA REFLEJO: DANO FISICO ");
     else
         e = WinCat(out, "CONTRA PANT. LUZ: DANO ESP. ");
-    WinCat(e, multi ? "X0.66" : "X0.5");
-    *mask = (r ? 1u : 0u) | (l ? 4u : 0u);
+    WinCat(e, !burn || !r ? (burn ? "X0.5" : multi ? "X0.66" : "X0.5") : (multi ? "X0.33" : "X0.25"));
+    *mask = (burn || r ? 1u : 0u) | (l && !burn ? 4u : 0u);
     return true;
 }
 
@@ -1887,23 +1892,11 @@ static void WinDrawPage()
     {
         // Orden del motor (GetAttackPower / GetTargetDefenses): nivel sobre la estadistica, luego el clima de
         // arena/nieve (x1,5, redondeado aparte) y despues el producto de los manejadores (habilidades, Ruinas...)
-        // Zona Extrana (campo): el motor usa la D.ESP con su nivel contra ataques fisicos y la DEF contra especiales (se
-        // intercambia el valor ya con niveles; el multiplicador sigue a la categoria y el clima de arena/nieve a la estadistica)
-        u32 sv[4];
-        for (u32 k = 0; k < 4; ++k)
-            sv[k] = EffStaged(real[k], (int)stages[k] - 6);
-        bool wr = g_BattleField && g_BattleField->effectEnableFlags[FLDEFF_WONDER_ROOM];
-        if (wr)
-        {
-            u32 sw = sv[1];
-            sv[1] = sv[3];
-            sv[3] = sw;
-            modif[1] = modif[3] = true;
-        }
         for (u32 k = 0; k < 4; ++k)
         {
-            u32 v = sv[k];
-            if ((ctx.wx == 1 && k == (wr ? 1u : 3u)) || (ctx.wx == 2 && k == (wr ? 3u : 1u)))
+            int lv = (int)stages[k] - 6;
+            u32 v = EffStaged(real[k], lv);
+            if ((ctx.wx == 1 && k == 3) || (ctx.wx == 2 && k == 1))
             {
                 v = EffMulFx(v, 6144);
                 modif[k] = true;
