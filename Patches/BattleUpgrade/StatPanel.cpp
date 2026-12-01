@@ -28,6 +28,8 @@
 #include "include/BattleField.h"
 
 extern BattleFieldExt* g_BattleField;
+extern "C" u32 BattleMon_GetUsableItem(BattleMon* battleMon);          // objeto que el motor deja usar (sin Zoquete, Embargo, Zona Magica)
+extern "C" u32 CheckEvolution(ServerFlow* serverFlow, u32 slot);       // el Pokemon aun puede evolucionar (Mineral Evolutivo)
 
 // Resultado de la eleccion del menu principal (0 = todavia nada); es la funcion original de la llamada
 // que se sustituye
@@ -785,8 +787,11 @@ static char* WinCat(char* d, const char* s)
 enum EffCond
 {
     EC_ALWAYS = 0, EC_STATUS, EC_POISON, EC_BURN, EC_CONFUSED, EC_HP_HALF, EC_SUN, EC_RAIN, EC_SAND, EC_SNOW,
-    EC_ELECTRIC, EC_GRASSY, EC_UNBURDEN, EC_SLOWSTART, EC_PARADOX_SUN, EC_PARADOX_ELEC, EC_OVERLORD, EC_BANK, EC_HERO
+    EC_ELECTRIC, EC_GRASSY, EC_UNBURDEN, EC_SLOWSTART, EC_PARADOX_SUN, EC_PARADOX_ELEC, EC_OVERLORD, EC_BANK, EC_HERO,
+    EC_ITEM, EC_EVIOLITE, EC_SP25, EC_SP104, EC_SP366, EC_SP132, EC_SP380       // objetos: de cualquier Pokemon / segun especie
 };
+
+#define ITEM_KEY 0x8000      // las filas de objeto llevan en abil ITEM_KEY | objeto (ningun id de habilidad llega a 0x8000)
 
 struct EffRow
 {
@@ -831,6 +836,18 @@ static const EffRow effRows[] = {
     {293, EF_ATK | EF_SPA, EC_OVERLORD, 0},         // General Supremo: multiplicador del work
     {208, EF_ATK | EF_SPA, EC_BANK, 6144},          // Banco formado (work[0] = 1), sin megaevolucion
     {278, EF_ATK | EF_SPA, EC_HERO, 6144},          // Heroismo activo (work[0] = 1), sin megaevolucion
+    // Objetos (abil = ITEM_KEY | objeto): EVENT_ATTACKER_POWER / EVENT_DEFENDER_GUARD de ovl167 y AssaultVest.cpp; solo cuenta el
+    // objeto que el motor deja usar (sin Zoquete, Embargo ni Zona Magica)
+    {ITEM_KEY | ITEM_CHOICE_BAND, EF_ATK, EC_ITEM, 6144},          // Cinta Elegida
+    {ITEM_KEY | ITEM_CHOICE_SPECS, EF_SPA, EC_ITEM, 6144},         // Gafas Elegidas
+    {ITEM_KEY | ITEM_ASSAULT_VEST, EF_SPD, EC_ITEM, 6144},         // Chaleco Asalto
+    {ITEM_KEY | ITEM_EVIOLITE, EF_DEF | EF_SPD, EC_EVIOLITE, 6144},   // Mineral Evolutivo: si aun puede evolucionar
+    {ITEM_KEY | ITEM_LIGHT_BALL, EF_ATK | EF_SPA, EC_SP25, 8192},     // Bola Luminosa: Pikachu
+    {ITEM_KEY | ITEM_THICK_CLUB, EF_ATK, EC_SP104, 8192},             // Hueso Grueso: Cubone y Marowak
+    {ITEM_KEY | ITEM_DEEP_SEA_TOOTH, EF_SPA, EC_SP366, 8192},         // Diente Marino: Clamperl
+    {ITEM_KEY | ITEM_DEEP_SEA_SCALE, EF_SPD, EC_SP366, 8192},         // Escama Marina: Clamperl
+    {ITEM_KEY | ITEM_METAL_POWDER, EF_DEF, EC_SP132, 8192},           // Metal en Polvo: Ditto sin transformar
+    {ITEM_KEY | ITEM_SOUL_DEW, EF_SPA | EF_SPD, EC_SP380, 6144},      // Rocio Bondad: Latias y Latios
 };
 #define EFF_ROW_COUNT (sizeof(effRows) / sizeof(effRows[0]))
 #define ABIL_VICTORY_STAR_ID 162
@@ -846,6 +863,7 @@ struct EffCtx
     u8 ruin;                   // bit k = Ruina k activa sobre este Pokemon (ATQ, DEF, A.ESP, D.ESP)
     u8 fg;                     // Don Floral: 1 = lo lleva el propio, 2 = un aliado
     u8 plus;                   // Mas/Menos activo
+    bool nullified;            // habilidad anulada (Bilis o Gas Reactivo)
 };
 
 static BtlvCore* winCore = nullptr;
@@ -947,7 +965,17 @@ __attribute__((optimize("no-jump-tables"))) static bool EffRowActive(EffCtx* c, 
         u8 mega = CanMegaEvolve(m);
         return !(mega && mega == m->form);
     }
-    return false;
+    if (cond >= EC_EVIOLITE)
+    {
+        if (cond == EC_EVIOLITE)
+            return c->sf && CheckEvolution(c->sf, BattleMon_GetID(m));
+        u32 sp = m->species;
+        if (cond == EC_SP132)
+            return sp == 132 && !BattleMon_TransformCheck(m);
+        u32 lo = cond == EC_SP25 ? 25 : cond == EC_SP104 ? 104 : cond == EC_SP366 ? 366 : 380;
+        return sp == lo || (sp == lo + 1 && (cond == EC_SP104 || cond == EC_SP380));
+    }
+    return true;       // EC_ITEM
 }
 
 static void EffInit(EffCtx* c, BattleMon* mon)
@@ -962,6 +990,8 @@ static void EffInit(EffCtx* c, BattleMon* mon)
     c->plus = 0;
     u32 ab = mon->currentAbility ? mon->currentAbility : mon->ability;
     c->item = WinAbilItem(BattleMon_GetID(mon), ab);
+    // Bilis (CONDITION_GASTROACID) o Gas Reactivo: sin item la habilidad no actua (si no hay Gas Reactivo se da por activa)
+    c->nullified = BattleMon_CheckIfMoveCondition(mon, CONDITION_GASTROACID) || (!c->item && g_BattleField && g_BattleField->neutralizingGasMons > 0);
 }
 
 // Ruinas: {efecto de campo, habilidad}; el indice es la estadistica que bajan (ATQ Tablillas, DEF Espada, A.ESP Vasija, D.ESP Abalorios)
@@ -973,13 +1003,13 @@ static void EffCompute(EffCtx* c, u32 ab, u32* ratio)
 {
     for (u32 i = 0; i < 7; ++i)
         ratio[i] = 4096;
-    // Gas Reactivo: sin item la habilidad esta anulada (si no hay Gas Reactivo se da por activa)
-    bool nullified = !c->item && g_BattleField && g_BattleField->neutralizingGasMons > 0;
-    if (!nullified)
-        for (u32 k = 0; k < EFF_ROW_COUNT; ++k)
+    u32 hi = BattleMon_GetUsableItem(c->mon);
+    for (u32 k = 0; k < EFF_ROW_COUNT; ++k)
         {
             const EffRow* r = &effRows[k];
-            if (r->abil != ab || !EffRowActive(c, r))
+            if (!(r->abil == ab && !c->nullified) && r->abil != (ITEM_KEY | hi))
+                continue;
+            if (!EffRowActive(c, r))
                 continue;
             u8 stats;
             u32 mult;
@@ -1145,7 +1175,6 @@ __attribute__((optimize("no-jump-tables"))) static u8 WinStatLine(EffCtx* c, u32
     fx[0] = 0;
     const EffRow* first = nullptr;
     bool anyActive = false;
-    bool nullified = !c->item && g_BattleField && g_BattleField->neutralizingGasMons > 0;
     for (u32 k = 0; k < EFF_ROW_COUNT; ++k)
     {
         const EffRow* r = &effRows[k];
@@ -1153,7 +1182,7 @@ __attribute__((optimize("no-jump-tables"))) static u8 WinStatLine(EffCtx* c, u32
             continue;
         if (!first)
             first = r;
-        if (nullified || !EffRowActive(c, r))
+        if (!EffRowActive(c, r))
             continue;
         u8 stats;
         u32 mult;
@@ -1176,7 +1205,7 @@ __attribute__((optimize("no-jump-tables"))) static u8 WinStatLine(EffCtx* c, u32
     }
     const char* body = fx;
     if (!anyActive)
-        body = nullified ? "ANULADA" : EffInactiveText(c, first->cond);
+        body = EffInactiveText(c, first->cond);
     char* o = out;
     if (name && name[0] && TextWidth(name) + TextWidth(": ") + TextWidth(body) <= 186)
     {
@@ -1221,6 +1250,16 @@ __attribute__((optimize("no-jump-tables"))) static u8 WinEffectLine(BattleMon* m
                 return W_UP;
             }
         }
+    }
+    if (own && ctx && ab && ctx->nullified)
+    {
+        WinCat(out, "HABILIDAD ANULADA");
+        return W_WARN;
+    }
+    if (own && (mon->flags & 0x40))      // Ilusion activa: en la ficha propia se ven los datos reales
+    {
+        WinCat(out, "ILUSION ACTIVA");
+        return W_UP;
     }
     bool mega = false;
     if (ab == ABIL_SCHOOLING || ab == ABIL_ZERO_TO_HERO)
@@ -1739,8 +1778,13 @@ static void WinDrawPage()
     FSFile f;
     finit(&f);
     b32 isOpen = romfs_fopen(&f, "a/0/0/2");
-    WinLoadText(&f, isOpen, 90, mon->species, name, sizeof(name));
-    u32 t0 = mon->type[0], t1 = mon->type[1];
+    // Ilusion en un rival: la ficha enseña lo que el juego enseña arriba (especie, nivel y tipos del disfraz)
+    PartyPkm* dis = (!own && (mon->flags & 0x40)) ? mon->disguiseSrc : nullptr;
+    u32 spc = dis ? PokeParty_GetParam(dis, PF_Species, nullptr) : mon->species;
+    u32 lvl = dis ? PokeParty_GetParam(dis, PF_Level, nullptr) : mon->level;
+    u32 t0 = dis ? PokeParty_GetParam(dis, PF_Type1, nullptr) : mon->type[0];
+    u32 t1 = dis ? PokeParty_GetParam(dis, PF_Type2, nullptr) : mon->type[1];
+    WinLoadText(&f, isOpen, 90, spc, name, sizeof(name));
     if (t1 == t0)
         t1 = 0xff;
     WinLoadText(&f, isOpen, 398, t0, tn0, sizeof(tn0));
@@ -1769,7 +1813,7 @@ static void WinDrawPage()
     if (isOpen)
         romfs_fclose(&f);
     if (!name[0])
-        WinUtoa(mon->species, name);   // sin texto: el numero de especie
+        WinUtoa(spc, name);   // sin texto: el numero de especie
     if (!tn0[0])
         WinUtoa(t0, tn0);
 
@@ -1787,18 +1831,20 @@ static void WinDrawPage()
     int x = WinText(12, 21, name, W_WHITE);
     char buf[16];
     buf[0] = 'N'; buf[1] = 'V';
-    WinUtoa(mon->level, buf + 2);
+    WinUtoa(lvl, buf + 2);
     WinText(x + 6, 21, buf, W_DIM);
     const char* side = own ? (winSel == 0 ? "TUYO" : "ALIADO") : "RIVAL";
     WinText(244 - (int)TextWidth(side), 21, side, W_ACCENT);
 
     // PS: barra (y numero solo en los propios)
     WinText(12, 33, "PS", W_WHITE);
-    WinFill(28, 33, 100, 6, W_GREY);
-    int fill = mon->maxHP ? (int)((u32)mon->currentHP * 100 / mon->maxHP) : 0;
+    // el rival: 48 pasos de 2 px como la barra del juego (floor, minimo 1 con PS); los propios llevan el numero y 100 pasos
+    int steps = own ? 100 : 48, pw = own ? 1 : 2;
+    WinFill(28, 33, steps * pw, 6, W_GREY);
+    int fill = mon->maxHP ? (int)((u32)mon->currentHP * steps / mon->maxHP) : 0;
     if (mon->currentHP && fill == 0)
         fill = 1;
-    WinFill(28, 33, fill, 6, W_HP);
+    WinFill(28, 33, fill * pw, 6, W_HP);
 
     // Tipos actuales
     int ty = 43;
@@ -1841,11 +1887,23 @@ static void WinDrawPage()
     {
         // Orden del motor (GetAttackPower / GetTargetDefenses): nivel sobre la estadistica, luego el clima de
         // arena/nieve (x1,5, redondeado aparte) y despues el producto de los manejadores (habilidades, Ruinas...)
+        // Zona Extrana (campo): el motor usa la D.ESP con su nivel contra ataques fisicos y la DEF contra especiales (se
+        // intercambia el valor ya con niveles; el multiplicador sigue a la categoria y el clima de arena/nieve a la estadistica)
+        u32 sv[4];
+        for (u32 k = 0; k < 4; ++k)
+            sv[k] = EffStaged(real[k], (int)stages[k] - 6);
+        bool wr = g_BattleField && g_BattleField->effectEnableFlags[FLDEFF_WONDER_ROOM];
+        if (wr)
+        {
+            u32 sw = sv[1];
+            sv[1] = sv[3];
+            sv[3] = sw;
+            modif[1] = modif[3] = true;
+        }
         for (u32 k = 0; k < 4; ++k)
         {
-            int lv = (int)stages[k] - 6;
-            u32 v = EffStaged(real[k], lv);
-            if ((ctx.wx == 1 && k == 3) || (ctx.wx == 2 && k == 1))
+            u32 v = sv[k];
+            if ((ctx.wx == 1 && k == (wr ? 1u : 3u)) || (ctx.wx == 2 && k == (wr ? 3u : 1u)))
             {
                 v = EffMulFx(v, 6144);
                 modif[k] = true;
@@ -1887,7 +1945,7 @@ static void WinDrawPage()
             WinText(134, 33, "ESTADO", W_DIM);
             WinPill(176, 32, (int)TextWidth(sn) + 8, W_STATUS, sn, W_WHITE);
         }
-        if (src)
+        if (src && !dis)
         {
             u32 a0 = PokeParty_GetParam(src, PF_Type1, nullptr);
             u32 a1 = PokeParty_GetParam(src, PF_Type2, nullptr);

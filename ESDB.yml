@@ -2509,6 +2509,9 @@ Symbols:
   - Name: BattleMon_TransformCheck
     Segment: 0xA7
     Address: 0x21bc595
+  - Name: CheckEvolution
+    Segment: 0xA7
+    Address: 0x21abd0d
   - Name: BattleMon_ChangeForm
     Segment: 0xA7
     Address: 0x21bbf19
