@@ -1747,6 +1747,12 @@ extern "C" void BattleField_AddPairedDondozo(u32 battleSlot, u32* index) {
         }
     }
 }
+// Libera la entrada de la pareja anfitrion-portador de Comandar (streamers-serie-2#30)
+extern "C" void BattleField_RemovePairedDondozo(u32 pairIndex) {
+    if (pairIndex < 4) {
+        g_BattleField->pairedDondozos[pairIndex] = BATTLE_MAX_SLOTS;
+    }
+}
 extern "C" b32 BattleField_IsDondozoPaired(u32 battleSlot) {
     for (u32 i = 0; i < 4; ++i) {
         if (g_BattleField->pairedDondozos[i] == battleSlot) {

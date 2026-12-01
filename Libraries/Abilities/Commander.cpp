@@ -11,6 +11,12 @@
 // Comandar y no esta oculto (NOACTION). Un portador que ya es anfitrion no se oculta (evita que dos Comandar se
 // escondan el uno en el otro y bloqueen el combate). En individuales no hay aliado y no hace nada. Si el
 // anfitrion se debilita o deja el campo, el portador se libera.
+// PAREJA (streamers-serie-2#30): la pareja anfitrion-portador (pairedDondozos) se libera cuando cualquiera de los dos se
+// debilita o sale del campo (el anfitrion puede volver a emparejarse y Remolino/Rugido/Cola Dragon dejan de fallarle) y,
+// si el anfitrion sigue en el campo, se le quita el bloqueo permanente de cambio. Las subidas +2 se conservan.
+// ANFITRION QUE MEGAEVOLUCIONA O CAMBIA DE FORMA con el portador dentro: la pareja es por slot, no por especie, asi que
+// se mantiene, las subidas de etapa se conservan (BattleMon_ChangeForm solo recarga las estadisticas base) y nada mas
+// lee la especie del anfitrion despues de emparejar (la forma 0 se exige solo al emparejar).
 // work[0] -> the battle slot of the Dondozo
 // work[1] -> the index where the Dondozo slot is stored in the "pairedDondozos" array, plus one
 // Anfitriones (streamers-serie-2#30): 45 especies, solo en su forma base (forma 0). Regla: evolucion final sin categoria
@@ -176,6 +182,26 @@ extern "C" void HandlerCommanderSwitchInStart(BattleEventItem * item, ServerFlow
         CommanderStart(serverFlow, pokemonSlot, work, pokemonSlot);
     }
 }
+// Libera la pareja; si el anfitrion sigue en el campo le quita el bloqueo permanente que puso Comandar
+static void CommanderFreePair(ServerFlow * serverFlow, u32 pokemonSlot, u32 * work, bool hostStays) {
+    u32 hostSlot = BattleField_GetDondozoFromPair(work[1] - 1);
+    BattleField_RemovePairedDondozo(work[1] - 1);
+    if (hostStays && hostSlot < BATTLE_MAX_SLOTS) {
+        BattleMon* hostMon = PokeCon_GetBattleMon(serverFlow->pokeCon, hostSlot);
+        if (hostMon && !BattleMon_IsFainted(hostMon) && Handler_PokeIDToPokePos(serverFlow, hostSlot) != NULL_BATTLE_POS &&
+            BattleMon_CheckIfMoveCondition(hostMon, CONDITION_BLOCK)) {
+            HandlerParam_CureCondition* cureCondition;
+            cureCondition = (HandlerParam_CureCondition*)BattleHandler_PushWork(serverFlow, EFFECT_CURE_STATUS, pokemonSlot);
+            cureCondition->condition = CONDITION_BLOCK;
+            cureCondition->pokeID[0] = hostSlot;
+            cureCondition->pokeCount = 1;
+            cureCondition->msgDisable = 1;
+            BattleHandler_PopWork(serverFlow, cureCondition);
+        }
+    }
+    work[0] = BATTLE_MAX_SLOTS;
+    work[1] = 0;
+}
 static void CommanderRelease(ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     // Remove Tatsugiris hide state
     HandlerParam_SetConditionFlag* setConditionFlag;
@@ -192,8 +218,7 @@ static void CommanderRelease(ServerFlow * serverFlow, u32 pokemonSlot, u32 * wor
 
     ServerDisplay_AddCommon(serverFlow->serverCommandQueue, SCID_Hide, pokemonSlot, 0);
 
-    work[0] = BATTLE_MAX_SLOTS;
-    work[1] = 0;
+    CommanderFreePair(serverFlow, pokemonSlot, work, false);   // el anfitrion se ha debilitado o ya no esta
 }
 extern "C" void HandlerCommanderFainted(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (work[1] > 0) {
@@ -202,6 +227,9 @@ extern "C" void HandlerCommanderFainted(BattleEventItem * item, ServerFlow * ser
         u32 currentSlot = BattleEventVar_GetValue(VAR_MON_ID);
         if (currentSlot == BattleField_GetDondozoFromPair(pairIndex)) {
             CommanderRelease(serverFlow, pokemonSlot, work);
+        }
+        else if (currentSlot == pokemonSlot) {
+            CommanderFreePair(serverFlow, pokemonSlot, work, true);   // el portador se debilita: libera al anfitrion
         }
     }
 }
@@ -217,11 +245,18 @@ extern "C" void HandlerCommanderHostGone(BattleEventItem * item, ServerFlow * se
         }
     }
 }
+// El portador sale del campo (Boton Escape, Salida de Emergencia...): libera al anfitrion
+extern "C" void HandlerCommanderSelfOut(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
+    if (work[1] > 0 && pokemonSlot == BattleEventVar_GetValue(VAR_MON_ID)) {
+        CommanderFreePair(serverFlow, pokemonSlot, work, true);
+    }
+}
 BattleEventHandlerTableEntry CommanderHandlers[]{
     {EVENT_SWITCH_IN, HandlerCommanderSwitchIn},
     {EVENT_AFTER_LAST_SWITCHIN, HandlerCommanderSwitchInStart},
     {EVENT_NOTIFY_FAINTED, HandlerCommanderFainted},
     {EVENT_TURN_CHECK_DONE, HandlerCommanderHostGone},
+    {EVENT_SWITCH_OUT_END, HandlerCommanderSelfOut},
 };
 extern "C" BattleEventHandlerTableEntry * EventAddCommander(u32 * handlerAmount) {
     *handlerAmount = ARRAY_COUNT(CommanderHandlers);

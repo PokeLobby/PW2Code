@@ -191,6 +191,7 @@ extern "C" b32 BattleField_GetAsOnePopUpFlags();
 extern "C" void BattleField_SetAsOnePopUpFlags(u8 flags);
 
 extern "C" void BattleField_AddPairedDondozo(u32 battleSlot, u32 * index);
+extern "C" void BattleField_RemovePairedDondozo(u32 pairIndex);
 extern "C" b32 BattleField_IsDondozoPaired(u32 battleSlot);
 extern "C" u8 BattleField_GetDondozoFromPair(u32 pairIndex);
 
