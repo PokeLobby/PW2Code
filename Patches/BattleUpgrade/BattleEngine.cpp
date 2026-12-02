@@ -25,6 +25,12 @@
 #include "items.h"
 #include "pos_effects.h"
 
+// Hack PokeLobby (streamers-serie-2 / Launcher#158): golpe "acertado con dano 0" de Disfraz y Cara de Hielo.
+// Bit por slot del objetivo cuyo golpe ya absorbio la habilidad en la accion en curso y slot del atacante.
+// Se rellenan en ApplyDamageToRecover (y se vacian al empezar cada una); ServerEvent_CalcDamage da dano 0
+// a ese objetivo y los mensajes de eficacia lo ignoran.
+static u32 g_GhostHitMask;
+static u32 g_GhostHitAttacker = 0xFF;
 #define MAX_LOADED_DLLS 72
 struct LoadedDll
 {
@@ -2218,6 +2224,8 @@ extern "C" void THUMB_BRANCH_BattleField_InitCore(BattleFieldExt * battleField, 
     battleField->paradoxAbilityFlag = 0;
 
     battleField->supersweetSyrupFlag = 0;
+    g_GhostHitMask = 0;
+    g_GhostHitAttacker = 0xFF;
 #endif
 
 #if EXPAND_ITEMS
@@ -3434,6 +3442,13 @@ extern "C" u32 THUMB_BRANCH_SAFESTACK_ServerEvent_CalcDamage(ServerFlow * server
     MoveParam * moveParam, EFFECTIVENESS typeEffectiveness, u32 targetDmgRatio, u32 critFlag, u32 battleDebugMode, u16 * destDamage) {
     u32 category = PML_MoveGetCategory(moveParam->moveID);
     u32 isFixedDamage = 0;
+    // Disfraz / Cara de Hielo: el golpe cuenta como acertado pero no hace dano (ver ApplyDamageToRecover).
+    // Se sale antes de los eventos de dano para no gastar bayas de resistencia ni gemas.
+    if (g_GhostHitMask && (g_GhostHitMask >> BattleMon_GetID(defendingMon) & 1)
+        && g_GhostHitAttacker == BattleMon_GetID(attackingMon) && !Handler_IsSimulationMode(serverFlow)) {
+        *destDamage = 0;
+        return 0;
+    }
     BattleEventVar_Push();
     BattleEventVar_SetConstValue(VAR_TYPE_EFFECTIVENESS, typeEffectiveness);
     u32 attackingSlot = BattleMon_GetID(attackingMon);
@@ -4817,6 +4832,9 @@ extern "C" b32 THUMB_BRANCH_BattleMon_AddSubstituteDamage(BattleMon * battleMon,
 
 // Diguise & Ice Face - Only remove the damage if there are no more hits remaining
 extern "C" void THUMB_BRANCH_ServerControl_ApplyDamageToRecover(ServerFlow* serverFlow, BattleMon* attackingMon, MoveParam* moveParam, PokeSet* targetSet) {
+    // Cada accion de dano pasa por aqui: vacia el estado del golpe absorbido anterior
+    g_GhostHitMask = 0;
+    g_GhostHitAttacker = 0xFF;
     PokeSet_SeekStart(targetSet);
     for (BattleMon* currentMon = PokeSet_SeekNext(targetSet); currentMon; currentMon = PokeSet_SeekNext(targetSet)) {
         
@@ -4839,7 +4857,12 @@ extern "C" void THUMB_BRANCH_ServerControl_ApplyDamageToRecover(ServerFlow* serv
             case 2:
                 --serverFlow->hitCheckParam->countMax;
                 if (!serverFlow->hitCheckParam->countMax) {
-                    PokeSet_Remove(targetSet, currentMon);
+                    // Ultimo (o unico) golpe: antes se sacaba al objetivo del conjunto y el motor se saltaba los efectos
+                    // "al golpear" (Ida y Vuelta, Casco Dentado, Vidasfera...). Ahora el objetivo se queda, el golpe
+                    // cuenta como acertado y ServerEvent_CalcDamage le da dano 0.
+                    serverFlow->hitCheckParam->countMax = 1;
+                    g_GhostHitMask |= 1u << BattleMon_GetID(currentMon);
+                    g_GhostHitAttacker = BattleMon_GetID(attackingMon);
                 }
                 break;
             }
@@ -6919,6 +6942,8 @@ extern "C" EFFECTIVENESS THUMB_BRANCH_LINK_ServerEvent_CheckMoveDamageEffectiven
 // PokeLocke: el final de los ataques de varios golpes llama aqui siempre, tambien con eficacia neutra (la original
 // no ponia nada en ese caso). Sin el "else if" salia "Es muy eficaz" en cualquier ataque multigolpe neutro.
 extern "C" void THUMB_BRANCH_ServerDisplay_DamageEffectiveness(ServerFlow* serverFlow, EFFECTIVENESS effectiveness) {
+    if (g_GhostHitMask)
+        return;   // golpe absorbido por Disfraz / Cara de Hielo: sin mensaje de eficacia
     if (effectiveness < EFFECTIVENESS_1 || effectiveness == EFFECTIVENESS_1_8) {
         ServerDisplay_AddMessageImpl(serverFlow->serverCommandQueue, SCID_MessageStandard, 79, 0xFFFF0000);
     }
@@ -6950,6 +6975,8 @@ extern "C" void THUMB_BRANCH_SAFESTACK_ServerDisplay_MoveEffectivenessMessage(Se
 
     for (u32 idx = 0; idx < hitMonCount; ++idx)
     {
+        if (g_GhostHitMask >> BattleMon_GetID(battleMons[idx]) & 1)
+            continue;   // golpe absorbido por Disfraz / Cara de Hielo: sin mensaje de eficacia
         EFFECTIVENESS effectiveness = effectiveRecord[idx];
         if (effectiveness < EFFECTIVENESS_1 || effectiveness == EFFECTIVENESS_1_8) {
             notSlots[notEffective] = BattleMon_GetID(battleMons[idx]);

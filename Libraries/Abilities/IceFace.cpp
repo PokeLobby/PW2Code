@@ -23,6 +23,14 @@ static void IceFaceMessage(ServerFlow * serverFlow, u32 pokemonSlot) {
     BattleHandler_PopWork(serverFlow, message);
     BattleHandler_PushRun(serverFlow, EFFECT_ABILITY_POPUP_REMOVE, pokemonSlot);
 }
+// Un Sustituto activo se come el golpe (salvo Allanamiento, como en CALCDMG_Set): la habilidad no se gasta.
+static b32 IceFaceSubstituteTakesHit(ServerFlow * serverFlow, u32 defendingSlot) {
+    BattleMon* defendingMon = Handler_GetBattleMon(serverFlow, defendingSlot);
+    if (!BattleMon_IsSubstituteActive(defendingMon))
+        return 0;
+    BattleMon* attackingMon = Handler_GetBattleMon(serverFlow, BattleEventVar_GetValue(VAR_ATTACKING_MON));
+    return attackingMon != defendingMon && BattleMon_GetValue(attackingMon, VALUE_EFFECTIVE_ABILITY) != ABIL_INFILTRATOR;
+}
 extern "C" void HandlerIceFacePreventDamage(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (pokemonSlot != BattleEventVar_GetValue(VAR_DEFENDING_MON))
         return;
@@ -30,8 +38,11 @@ extern "C" void HandlerIceFacePreventDamage(BattleEventItem * item, ServerFlow *
         return;
     if (BattleField_CheckParadoxAbilityFlag(pokemonSlot))
         return;   // la cara ya esta rota
+    if (IceFaceSubstituteTakesHit(serverFlow, pokemonSlot))
+        return;
 
-    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe no hace dano
+    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe cuenta como acertado con dano 0
+    // (el objetivo sigue en el conjunto: Ida y Vuelta, Casco Dentado, Vidasfera... se ejecutan)
     BattleEventVar_RewriteValue(VAR_GENERAL_USE_FLAG, 2);
     BattleField_SetParadoxAbilityFlag(pokemonSlot);
     IceFaceMessage(serverFlow, pokemonSlot);

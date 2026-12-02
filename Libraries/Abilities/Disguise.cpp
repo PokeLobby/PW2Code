@@ -13,13 +13,24 @@
 // al salir del campo: se reutiliza supersweetSyrupFlag de BattleFieldExt (solo lo usa Dulce Jarabe; se reinicia al
 // empezar el combate), asi BattleUpgrade no se recompila. Rompemoldes: lo ignora el motor (ABIL_DISGUISE esta en
 // moldBreakerAffectedAbilitiesExt). Golpes multiples: solo el primero se absorbe.
+// Un Sustituto activo se come el golpe (salvo Allanamiento, como en CALCDMG_Set): la habilidad no se gasta.
+static b32 DisguiseSubstituteTakesHit(ServerFlow * serverFlow, u32 defendingSlot) {
+    BattleMon* defendingMon = Handler_GetBattleMon(serverFlow, defendingSlot);
+    if (!BattleMon_IsSubstituteActive(defendingMon))
+        return 0;
+    BattleMon* attackingMon = Handler_GetBattleMon(serverFlow, BattleEventVar_GetValue(VAR_ATTACKING_MON));
+    return attackingMon != defendingMon && BattleMon_GetValue(attackingMon, VALUE_EFFECTIVE_ABILITY) != ABIL_INFILTRATOR;
+}
 extern "C" void HandlerDisguisePreventDamage(BattleEventItem * item, ServerFlow * serverFlow, u32 pokemonSlot, u32 * work) {
     if (pokemonSlot != BattleEventVar_GetValue(VAR_DEFENDING_MON))
         return;
     if (BattleField_CheckSupersweetSyrupFlag(pokemonSlot))
         return;   // ya se rompio en este combate
+    if (DisguiseSubstituteTakesHit(serverFlow, pokemonSlot))
+        return;
 
-    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe no hace dano
+    // General Flag set to 2 [ServerControl_ApplyDamageToRecover]: el golpe cuenta como acertado con dano 0
+    // (el objetivo sigue en el conjunto: Ida y Vuelta, Casco Dentado, Vidasfera... se ejecutan)
     BattleEventVar_RewriteValue(VAR_GENERAL_USE_FLAG, 2);
     BattleField_SetSupersweetSyrupFlag(pokemonSlot);
 
