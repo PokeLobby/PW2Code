@@ -4578,6 +4578,9 @@ extern "C" b32 ParentalBondCheck(ServerFlow* serverFlow, MOVE_ID moveID, BattleM
     }
     return 0;
 }
+#if EXPAND_MOVES
+extern "C" void DragonDartsSplitHits(ServerFlow* serverFlow, MOVE_ID moveID, HitCheckParam* hitCheckParam);
+#endif
 extern "C" void THUMB_BRANCH_LINK_ServerControl_DamageRoot_0x36(ServerFlow* serverFlow, BattleMon* attackingMon, MOVE_ID moveID, HitCheckParam* hitCheckParam) {
     ServerEvent_CheckMultihitHits(serverFlow, attackingMon, moveID, hitCheckParam);
     
@@ -4596,6 +4599,9 @@ extern "C" void THUMB_BRANCH_LINK_ServerControl_DamageRoot_0x36(ServerFlow* serv
         // Set the Parental Bond flag so that the second hit has to deal less damage, used in [HandlerParentalBondPower]
         BattleField_SetParentalBondFlag();
     }
+#if EXPAND_MOVES
+    DragonDartsSplitHits(serverFlow, moveID, hitCheckParam);
+#endif
 }
 
 // Generic Ability Change ability check
@@ -4872,6 +4878,12 @@ extern "C" void THUMB_BRANCH_ServerControl_ApplyDamageToRecover(ServerFlow* serv
 
 // Comatose & Neutralizing Gas - Return permanent conditions
 extern "C" b32 THUMB_BRANCH_BattleMon_CheckIfMoveCondition(BattleMon* battleMon, CONDITION condition) {
+    // Zoquete repasa los manejadores de posicion tomando la posicion por un Pokemon: con un efecto sin
+    // posicion real (Diluvio de Iones, Puno Plasma, Cerrojo Feerico: NULL_BATTLE_POS) llega aqui un NULL y
+    // el juego se colgaba con un data abort (streamers-serie-2#34).
+    if (!battleMon) {
+        return 0;
+    }
     if (condition == CONDITION_SLEEP && BattleMon_GetValue(battleMon, VALUE_EFFECTIVE_ABILITY) == ABIL_COMATOSE) {
         return 1;
     }
@@ -5350,8 +5362,74 @@ extern "C" u32 THUMB_BRANCH_LINK_AbilityPopup_DisplayStart_0x18(BattleMon* battl
     return ability;
 }
 
+#if EXPAND_MOVES
+// Dracoflechas en dobles (streamers-serie-2#32). Como en los juegos de la 8.a gen: si se apunta a un rival y
+// el otro rival esta en pie, golpea una vez a cada uno; si uno de los dos no se puede golpear (protegido,
+// inmune, semiinvulnerable o falla la precision), los dos golpes van al otro. Contra el aliado, los dos al aliado.
+// - DragonDartsAddTarget (al principio de ServerFlow_CheckPokeHideAvoid): mete al otro rival en los objetivos,
+//   asi pasa por las mismas comprobaciones de esquivar, proteger, inmunidad y precision que el primero.
+// - DragonDartsSplitHits (ServerControl_DamageRoot, tras contar los golpes): con dos objetivos, un golpe a cada
+//   uno; con uno solo, los dos golpes a ese. En los dos casos se deja countMax del PokeSet en 1: el motor solo va
+//   por el bucle multigolpe si countMax == 1 y aplica el x0.75 de varios objetivos si countMax != 1.
+u8 dragonDartsSecondTarget = 0;
+
+extern "C" void DragonDartsAddTarget(ServerFlow* serverFlow, MOVE_ID moveID, BattleMon* attackingMon, PokeSet* targetSet) {
+    if (moveID != MOVE_DRAGON_DARTS) {
+        return;
+    }
+    dragonDartsSecondTarget = 0;
+    if (Handler_GetBattleStyle(serverFlow) != BTL_STYLE_DOUBLE || PokeSet_GetCount(targetSet) != 1) {
+        return;
+    }
+    BattleMon* targetMon = PokeSet_Get(targetSet, 0);
+    if (!targetMon) {
+        return;
+    }
+    u32 attackingSlot = BattleMon_GetID(attackingMon);
+    u32 targetSlot = BattleMon_GetID(targetMon);
+    if (MainModule_IsAllyMonID(attackingSlot, targetSlot)) {
+        return;
+    }
+
+    // Rivales en pie delante del atacante (mismo calculo que Intimidacion)
+    u8 enemySlots[8];
+    u16 frontPos = Handler_GetExistFrontPokePos(serverFlow, attackingSlot);
+    u32 enemyCount = Handler_ExpandPokeID(serverFlow, frontPos | 0x100, enemySlots);
+    for (u32 i = 0; i < enemyCount && i < 8; ++i) {
+        if (enemySlots[i] == targetSlot) {
+            continue;
+        }
+        BattleMon* otherMon = Handler_GetBattleMon(serverFlow, enemySlots[i]);
+        if (otherMon && !BattleMon_IsFainted(otherMon) && !MainModule_IsAllyMonID(attackingSlot, enemySlots[i])) {
+            PokeSet_Add(targetSet, otherMon);
+            dragonDartsSecondTarget = 1;
+            return;
+        }
+    }
+}
+
+extern "C" void DragonDartsSplitHits(ServerFlow* serverFlow, MOVE_ID moveID, HitCheckParam* hitCheckParam) {
+    if (moveID != MOVE_DRAGON_DARTS || !dragonDartsSecondTarget) {
+        return;
+    }
+    dragonDartsSecondTarget = 0;
+
+    PokeSet* targetSet = serverFlow->setTarget;
+    if (PokeSet_GetCount(targetSet) >= 2) {
+        // Un golpe a cada rival
+        hitCheckParam->countMax = 1;
+        hitCheckParam->checkEveryTime = 0;
+        hitCheckParam->multiHitMove = 0;
+    }
+    targetSet->countMax = 1;
+}
+#endif
+
 // Commander - Add special hide avoid code
 extern "C" void THUMB_BRANCH_ServerFlow_CheckPokeHideAvoid(ServerFlow* serverFlow, u16* moveID, BattleMon* attackingMon, PokeSet* targetSet) {
+#if EXPAND_MOVES
+    DragonDartsAddTarget(serverFlow, (MOVE_ID)*moveID, attackingMon, targetSet);
+#endif
     PokeSet_SeekStart(targetSet);
     for (BattleMon* currentMon = PokeSet_SeekNext(targetSet); currentMon; currentMon = PokeSet_SeekNext(targetSet)) {
 
